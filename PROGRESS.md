@@ -212,6 +212,15 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
   - Not an increment of the implementation plan; done at the user's request.
   - The sweep uses 3 repetitions and no warmup. Bytes and entries are deterministic; its rates are indicative only.
   - The sweep is in `claims.csv` as `X-m3-close-*` rows (added in review). The class figures are drawn from the same records.
+- Multi-worker scaling and Bajillion profiling (`bench/m4-workers.toml`, `results/linux-smoke/m4-workers`):
+  - Profiled `BajillionPartial` at 100K payments on Linux (`w=1`): uniform 100K (7.929 s total) spends 38.3% in `request.verify`, 38.0% in `apply.close.check`, 17.4% in `state.acknowledge`, 2.3% in `close.assemble`, and only 1.8% (0.141 s) in `apply.close.matrix`; repeated-pairs 100K (4.807 s total) spends 62.1% in `request.verify`, 28.3% in `state.acknowledge`, 6.6% in `apply.close.check`, and 0.3% (0.015 s) in `apply.close.matrix`.
+  - Duplicate `close.matrix` removal is blocked by the `commonware-clearing = 2026.11.0` public API (`Close::check` consumes `self`, `Checked.matrix` is private with no getter outside QMDB `Checked::settle`, and `Matrix` has no public constructor besides `Close::matrix`) and represents at most 1.8% (uniform) / 0.3% (repeated pairs) of wall time.
+  - Multi-worker execution (`workers = [1, 4, 8, 16]`, 5 paired reps + 1 warmup, commit `f679d5c`, 200/200 valid, peak RSS 0.16 GiB) parallelizes stateless crypto (`verify_strict`, `Request::verify` + fused `State::acknowledge`, secp256k1 authorization checks) and Commonware `Close::assemble` / `Close::matrix` / `Close::check` while keeping admission strictly ordered:
+    - `bajillion-partial` uniform 100K: 12,626 /s (1w) -> 31,372 /s (4w, within M4 cap, 2.48x; submit p99 61.4 -> 392.5 us) -> 43,021 /s (8w, outside M4 cap, 3.41x; p99 441.1 us) -> 43,981 /s (16w, outside M4 cap / Commonware 16w comparison, 3.48x; p99 702.3 us).
+    - `bajillion-partial` repeated-pairs 100K: 20,398 /s (1w) -> 49,740 /s (4w, 2.44x; p99 60.8 -> 330.4 us) -> 71,355 /s (8w, 3.50x; p99 303.9 us) -> 82,505 /s (16w, 4.04x; p99 476.9 us).
+    - All other strategies (`individual`, `ordered-batch`, `net-clearing`, `gateway-model`) also measured at 1, 4, 8, and labelled 16 workers in `results/linux-smoke/m4-workers/records.csv` (`python3 scripts/analyze_workers.py results/linux-smoke/m4-workers/records.csv`).
+  - Design document stays as written (4-worker M4 cap); 8w and 16w rows are explicitly labelled as outside the M4 cap, and 16w is a Linux-only comparison row beside Commonware's 16-worker legacy harness.
+  - Tradeoff: parallel chunk submission raises `submit_p99_us` (5.4x–6.4x at 4w on `bajillion-partial`, ~330–393 us vs ~61 us) due to chunk barrier max-of-W latency and Rayon thread-pool wakeup jitter, and increases CPU seconds per 1M accepted by +31–42%.
 
 ## Risks
 
