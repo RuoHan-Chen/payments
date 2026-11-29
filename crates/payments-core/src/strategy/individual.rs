@@ -34,6 +34,19 @@ impl Strategy for Individual {
         self.state.admit_with(payment, || verified)
     }
 
+    fn set_workers(&mut self, workers: u32) {
+        self.state.set_workers(workers);
+    }
+
+    fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
+        let verified = self.state.verify_strict_chunk(payments);
+        payments
+            .iter()
+            .zip(verified)
+            .map(|(payment, ok)| self.submit_verified(payment, ok))
+            .collect()
+    }
+
     fn pending(&self) -> usize {
         0
     }

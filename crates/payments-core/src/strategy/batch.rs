@@ -74,6 +74,19 @@ impl Strategy for OrderedBatch {
         self.record(payment, decision)
     }
 
+    fn set_workers(&mut self, workers: u32) {
+        self.admission.set_workers(workers);
+    }
+
+    fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
+        let verified = self.admission.verify_strict_chunk(payments);
+        payments
+            .iter()
+            .zip(verified)
+            .map(|(payment, ok)| self.submit_verified(payment, ok))
+            .collect()
+    }
+
     fn pending(&self) -> usize {
         self.queue.len()
     }

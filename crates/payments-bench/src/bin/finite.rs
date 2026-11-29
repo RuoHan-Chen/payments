@@ -52,9 +52,10 @@ fn execute() -> Result<bool, Box<dyn Error>> {
         }
         let scenario_records = run_scenario(&config, &input, &environment, &watchdog, |record| {
             eprintln!(
-                "{} {} rep {} {:?}: {:.3} s",
+                "{} {} w{} rep {} {:?}: {:.3} s",
                 record.scenario,
                 record.strategy,
+                record.workers,
                 record.repetition,
                 record.termination,
                 record.total_seconds

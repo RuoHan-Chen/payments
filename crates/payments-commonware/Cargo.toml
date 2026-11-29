@@ -10,6 +10,7 @@ commonware-cryptography = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 payments-core = { path = "../payments-core" }
 commonware-codec = "=2026.11.0"
+rayon = "1"
 
 [dev-dependencies]
 toml = "0.8"

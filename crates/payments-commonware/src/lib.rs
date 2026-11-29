@@ -26,12 +26,14 @@ use commonware_cryptography::{
     sha256::Digest,
     Sha256, Signer,
 };
-use commonware_parallel::Sequential;
+use commonware_parallel::{rayon::ThreadPoolBuilder, Rayon, Sequential};
 use payments_core::ledger::{Decision, Reason};
 use payments_core::scenario::Scenario;
 use payments_core::strategy::{Admission, ApplyError, Artifact, Strategy};
 use payments_core::trace::Payment;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroUsize;
 
 const NAMESPACE: &[u8] = b"_PAYMENTS_BENCH_BAJILLION";
 const OPERATOR_SEED: u64 = u64::MAX;
@@ -51,7 +53,7 @@ struct Latest {
     signature: Signature,
     /// The operator's countersignature, which a deployment returns to the sender.
     #[allow(dead_code)]
-    acknowledgement: Signature,
+    acknowledgement: Option<Signature>,
 }
 
 /// Work the adapter did, for reporting.
@@ -68,6 +70,7 @@ pub struct BajillionPartial {
     scenario: Scenario,
     namespace: Namespace,
     operator: PrivateKey,
+    operator_public: PublicKey,
     accounts: Vec<PublicKey>,
     index: HashMap<PublicKey, u32>,
     empty_root: Digest,
@@ -84,6 +87,9 @@ pub struct BajillionPartial {
     checkpoint: Checkpoint<PublicKey, Sha256, u64>,
     settled: Vec<u64>,
     counters: Counters,
+    workers: u32,
+    parallel: Option<Rayon>,
+    pool: Option<rayon::ThreadPool>,
 }
 
 fn empty_queue(epoch: Epoch) -> Queue<PublicKey, u64> {
@@ -174,10 +180,13 @@ impl BajillionPartial {
 
         let admission = Admission::new(scenario);
         let settled = admission.balances().to_vec();
+        let operator = PrivateKey::from_seed(OPERATOR_SEED);
+        let operator_public = operator.public_key();
         Self {
             scenario: scenario.clone(),
             namespace,
-            operator: PrivateKey::from_seed(OPERATOR_SEED),
+            operator,
+            operator_public,
             accounts,
             index,
             empty_root,
@@ -192,6 +201,9 @@ impl BajillionPartial {
             checkpoint: genesis(),
             settled,
             counters: Counters::default(),
+            workers: 1,
+            parallel: None,
+            pool: None,
         }
     }
 
@@ -256,11 +268,147 @@ impl Strategy for BajillionPartial {
                 state,
                 payments,
                 signature,
-                acknowledgement,
+                acknowledgement: Some(acknowledgement),
             },
         );
         self.pending += 1;
         decision
+    }
+
+    fn set_workers(&mut self, workers: u32) {
+        let workers = workers.max(1);
+        if workers == self.workers {
+            return;
+        }
+        self.workers = workers;
+        if workers > 1 {
+            let count = NonZeroUsize::new(workers as usize).expect("workers > 1");
+            self.parallel =
+                Some(Rayon::new(ThreadPoolBuilder::new(count)).expect("commonware rayon pool"));
+            self.pool = Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers as usize)
+                    .build()
+                    .expect("worker thread pool"),
+            );
+        } else {
+            self.parallel = None;
+            self.pool = None;
+        }
+    }
+
+    fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
+        let Some(pool) = self.pool.as_ref() else {
+            return payments
+                .iter()
+                .map(|payment| self.submit(payment))
+                .collect();
+        };
+        if payments.len() <= 1 {
+            return payments
+                .iter()
+                .map(|payment| self.submit(payment))
+                .collect();
+        }
+        let start = self.cursor;
+        let end = (start + payments.len()).min(self.requests.len());
+        let req_slice = &self.requests[start..end];
+        let epoch = self.epoch;
+        let namespace = &self.namespace;
+        let operator = &self.operator;
+        // Verify each request and pre-compute the operator countersignature in one parallel
+        // pass. Any pre-computed signature for a rejected payment is dropped and never stored
+        // or counted.
+        let verified_list: Vec<_> = pool.install(|| {
+            req_slice
+                .par_iter()
+                .map(|request| {
+                    let request = request.as_ref()?;
+                    let verified = request.verify::<Sha256>(namespace, epoch).ok()?;
+                    let pre_ack = (request.epoch == epoch).then(|| {
+                        let state = SenderState {
+                            epoch,
+                            account: request.account.clone(),
+                            payments: request.payments,
+                            previous: request.previous,
+                        };
+                        let ack = state.acknowledge(operator, namespace);
+                        (state, ack)
+                    });
+                    Some((verified, pre_ack))
+                })
+                .collect()
+        });
+
+        let mut decisions = Vec::with_capacity(payments.len());
+        let mut verified_iter = verified_list.into_iter();
+        for (offset, payment) in payments.iter().enumerate() {
+            let Some(request) = req_slice.get(offset) else {
+                decisions.push(Decision::Rejected(Reason::Malformed));
+                continue;
+            };
+            self.cursor += 1;
+            let has_request = request.is_some();
+            let verified_pair = verified_iter.next().flatten();
+            let counters = &mut self.counters;
+            let decision = self.admission.admit_with(payment, || {
+                if !has_request {
+                    true
+                } else {
+                    counters.requests_verified += 1;
+                    verified_pair.is_some()
+                }
+            });
+            if decision != Decision::Accepted {
+                decisions.push(decision);
+                continue;
+            }
+            let (verified, pre_ack) = match verified_pair {
+                Some(pair) => pair,
+                None => {
+                    self.counters.faults += 1;
+                    decisions.push(Decision::Rejected(Reason::Malformed));
+                    continue;
+                }
+            };
+            let latest = self.latest.get(&payment.payer);
+            let admitted = verified
+                .admit::<Sha256>(
+                    latest.map(|latest| (&latest.state, &latest.payments)),
+                    self.previous
+                        .get(&payment.payer)
+                        .unwrap_or(&self.empty_root),
+                )
+                .ok();
+            let Some(Admitted::New {
+                state,
+                payments: pmap,
+                signature,
+            }) = admitted
+            else {
+                self.counters.faults += 1;
+                decisions.push(Decision::Rejected(Reason::Malformed));
+                continue;
+            };
+            let acknowledgement = match pre_ack {
+                Some((pre_state, ack)) if pre_state == state => ack,
+                _ => state.acknowledge(&self.operator, &self.namespace),
+            };
+            self.counters.states_acknowledged += 1;
+            self.latest.insert(
+                payment.payer,
+                Latest {
+                    state,
+                    payments: pmap,
+                    signature,
+                    acknowledgement: Some(acknowledgement),
+                },
+            );
+            self.pending += 1;
+            decisions.push(decision);
+        }
+
+        decisions
     }
 
     fn pending(&self) -> usize {
@@ -286,16 +434,28 @@ impl Strategy for BajillionPartial {
             })
             .collect();
         let entries = rows.iter().map(|row| row.payments.iter().len()).sum();
-        let (close, flows) = SignedClose::assemble::<Sha256, _>(
-            &self.operator,
-            &self.namespace,
-            &empty_queue(self.epoch),
-            rows,
-            Vec::<Withdrawal<PublicKey, u64>>::new(),
-            0,
-            0,
-            &Sequential,
-        )
+        let (close, flows) = match &self.parallel {
+            Some(parallel) => SignedClose::assemble::<Sha256, _>(
+                &self.operator,
+                &self.namespace,
+                &empty_queue(self.epoch),
+                rows,
+                Vec::<Withdrawal<PublicKey, u64>>::new(),
+                0,
+                0,
+                parallel,
+            ),
+            None => SignedClose::assemble::<Sha256, _>(
+                &self.operator,
+                &self.namespace,
+                &empty_queue(self.epoch),
+                rows,
+                Vec::<Withdrawal<PublicKey, u64>>::new(),
+                0,
+                0,
+                &Sequential,
+            ),
+        }
         .expect("rows come from admitted states");
         let encoded_len = close.encode_size();
         self.held = Some((close, flows));
@@ -317,16 +477,34 @@ impl Strategy for BajillionPartial {
         let epoch = close.epoch();
         // `Close::check` consumes the close and keeps its matrix private, so the matrix the next
         // check needs is rebuilt here. A validator using `Checked::settle` gets it from QMDB.
-        let matrix = close.matrix::<Sha256>(&Sequential);
-        close
-            .check::<Sha256>(
-                &self.namespace,
-                &self.operator.public_key(),
-                &self.checkpoint,
-                &empty_queue(epoch),
-                &Sequential,
-            )
-            .map_err(|_| ApplyError::Malformed)?;
+        let matrix = match &self.parallel {
+            Some(parallel) => {
+                let matrix = close.matrix::<Sha256>(parallel);
+                close
+                    .check::<Sha256>(
+                        &self.namespace,
+                        &self.operator_public,
+                        &self.checkpoint,
+                        &empty_queue(epoch),
+                        parallel,
+                    )
+                    .map_err(|_| ApplyError::Malformed)?;
+                matrix
+            }
+            None => {
+                let matrix = close.matrix::<Sha256>(&Sequential);
+                close
+                    .check::<Sha256>(
+                        &self.namespace,
+                        &self.operator_public,
+                        &self.checkpoint,
+                        &empty_queue(epoch),
+                        &Sequential,
+                    )
+                    .map_err(|_| ApplyError::Malformed)?;
+                matrix
+            }
+        };
         self.counters.closes_checked += 1;
 
         let mut updates = Vec::with_capacity(flows.len());

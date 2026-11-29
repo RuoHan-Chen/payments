@@ -125,6 +125,7 @@ fn measure(
     trace: &[Payment],
     batch_size: usize,
     verify_batch: usize,
+    workers: u32,
     watchdog: &Watchdog,
     max_run: Duration,
 ) -> Measured {
@@ -161,36 +162,71 @@ fn measure(
     let cpu_start = process_cpu_seconds();
     let start = Instant::now();
     let mut index: usize = 0;
-    'groups: for group in trace.chunks(verify_batch) {
-        // Latency of every payment in a group counts from the start of the group's check.
-        let group_start = Instant::now();
-        let verified = if verify_batch > 1 {
-            strategy.verify_many(group)
-        } else {
-            None
-        };
-        for (position, payment) in group.iter().enumerate() {
-            let decision = match &verified {
-                Some(verified) => strategy.submit_verified(payment, verified[position]),
-                None => strategy.submit(payment),
-            };
-            submit_nanos.push(group_start.elapsed().as_nanos() as u64);
-            decisions.push(decision);
+    if workers > 1 && verify_batch == 1 {
+        let mut next_safety_check = SAFETY_CHECK_INTERVAL;
+        while index < trace.len() {
+            let remaining_in_close = batch_size.saturating_sub(strategy.pending()).max(1);
+            let chunk_len = (workers as usize)
+                .min(remaining_in_close)
+                .min(trace.len() - index);
+            let chunk = &trace[index..index + chunk_len];
+            // Every payment in a parallel chunk is billed the chunk's wall time.
+            let chunk_start = Instant::now();
+            let chunk_decisions = strategy.submit_chunk(chunk);
+            let chunk_nanos = chunk_start.elapsed().as_nanos() as u64;
+            for decision in chunk_decisions {
+                submit_nanos.push(chunk_nanos);
+                decisions.push(decision);
+            }
             if strategy.pending() >= batch_size && !settle(strategy, &mut measured) {
                 measured.termination = Termination::CorrectnessFailure;
-                break 'groups;
+                break;
             }
-            if index.is_multiple_of(SAFETY_CHECK_INTERVAL) {
+            index += chunk_len;
+            if index >= next_safety_check {
+                next_safety_check = index + SAFETY_CHECK_INTERVAL;
                 if watchdog.over_limit() {
                     measured.termination = Termination::MemoryLimit;
-                    break 'groups;
+                    break;
                 }
                 if start.elapsed() > max_run {
                     measured.termination = Termination::TimeLimit;
-                    break 'groups;
+                    break;
                 }
             }
-            index += 1;
+        }
+    } else {
+        'groups: for group in trace.chunks(verify_batch) {
+            // Latency of every payment in a group counts from the start of the group's check.
+            let group_start = Instant::now();
+            let verified = if verify_batch > 1 {
+                strategy.verify_many(group)
+            } else {
+                None
+            };
+            for (position, payment) in group.iter().enumerate() {
+                let decision = match &verified {
+                    Some(verified) => strategy.submit_verified(payment, verified[position]),
+                    None => strategy.submit(payment),
+                };
+                submit_nanos.push(group_start.elapsed().as_nanos() as u64);
+                decisions.push(decision);
+                if strategy.pending() >= batch_size && !settle(strategy, &mut measured) {
+                    measured.termination = Termination::CorrectnessFailure;
+                    break 'groups;
+                }
+                if index.is_multiple_of(SAFETY_CHECK_INTERVAL) {
+                    if watchdog.over_limit() {
+                        measured.termination = Termination::MemoryLimit;
+                        break 'groups;
+                    }
+                    if start.elapsed() > max_run {
+                        measured.termination = Termination::TimeLimit;
+                        break 'groups;
+                    }
+                }
+                index += 1;
+            }
         }
     }
     if measured.termination == Termination::Completed && !settle(strategy, &mut measured) {
@@ -272,25 +308,34 @@ pub fn run_scenario(
     let mut records = Vec::new();
 
     for round in 0..config.warmups + config.repetitions {
-        let mut order: Vec<(usize, usize)> = (0..strategies.len())
+        let mut order: Vec<(usize, usize, u32)> = (0..strategies.len())
             .flat_map(|strategy_index| {
                 let grouped = strategies[strategy_index].verify_many(&[]).is_some();
                 config
                     .verify_batches
                     .iter()
                     .filter(move |verify_batch| grouped || **verify_batch == 1)
-                    .map(move |verify_batch| (strategy_index, *verify_batch))
+                    .flat_map(move |verify_batch| {
+                        config
+                            .workers
+                            .iter()
+                            .filter(move |workers| *verify_batch == 1 || **workers == 1)
+                            .map(move |workers| (strategy_index, *verify_batch, *workers))
+                    })
             })
             .collect();
         order.shuffle(&mut order_rng);
-        for (order_index, (strategy_index, verify_batch)) in order.into_iter().enumerate() {
+        for (order_index, (strategy_index, verify_batch, workers)) in order.into_iter().enumerate()
+        {
             let strategy = strategies[strategy_index].as_mut();
+            strategy.set_workers(workers);
             watchdog.take_peak_rss();
             let mut measured = measure(
                 strategy,
                 &input.trace,
                 config.batch_size,
                 verify_batch,
+                workers,
                 watchdog,
                 max_run,
             );
@@ -311,6 +356,7 @@ pub fn run_scenario(
                     environment,
                     strategy,
                     verify_batch,
+                    workers,
                     round.saturating_sub(config.warmups),
                     order_index,
                     peak_rss_bytes,
@@ -334,6 +380,7 @@ fn build_record(
     environment: &Environment,
     strategy: &dyn Strategy,
     verify_batch: usize,
+    workers: u32,
     repetition: u32,
     order_index: usize,
     peak_rss_bytes: u64,
@@ -346,8 +393,9 @@ fn build_record(
         .count() as u64;
     let rejected = measured.decisions.len() as u64 - accepted;
     measured.submit_nanos.sort_unstable();
-    // Grouped latencies overlap, so their sum is not time spent; use the run minus settlement.
-    let submit_seconds = if verify_batch > 1 {
+    // Grouped or parallel-worker latencies overlap, so their sum is not time spent; use the run
+    // minus settlement.
+    let submit_seconds = if verify_batch > 1 || workers > 1 {
         (measured.total - measured.close - measured.apply).as_secs_f64()
     } else {
         measured.submit_nanos.iter().sum::<u64>() as f64 / 1e9
@@ -375,7 +423,7 @@ fn build_record(
         payments: scenario.payments,
         batch_size: config.batch_size,
         verify_batch,
-        workers: 1,
+        workers,
         storage: "memory",
         accepted,
         rejected,
@@ -421,6 +469,7 @@ mod tests {
             bajillion: false,
             gateway_model: false,
             verify_batches: vec![1, 16],
+            workers: vec![1],
             batch_size: 50,
             warmups: 1,
             repetitions: 2,

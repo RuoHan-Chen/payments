@@ -96,6 +96,19 @@ pub trait Strategy {
         self.submit(payment)
     }
 
+    /// Configures the worker count for parallel execution. 1 means sequential on the calling thread.
+    fn set_workers(&mut self, _workers: u32) {}
+
+    /// Submits a slice of payments in trace order, parallelizing stateless cryptographic work
+    /// across the configured workers. Callers must ensure no close boundary falls inside
+    /// `payments` (i.e. `payments.len() <= batch_size - self.pending()` when batching).
+    fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
+        payments
+            .iter()
+            .map(|payment| self.submit(payment))
+            .collect()
+    }
+
     /// Accepted payments not yet covered by a close.
     fn pending(&self) -> usize;
 
