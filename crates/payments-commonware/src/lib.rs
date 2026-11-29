@@ -16,6 +16,8 @@
 //! deployment's admission policy and come from `payments_core`, so decisions match the reference
 //! ledger. The payer's authorization is its Bajillion state signature, not the trace signature.
 
+mod spin_pool;
+
 use commonware_clearing::bajillion::{
     Admission as Admitted, Amounts, Checkpoint, Close, Epoch, Flow, Matrix, Namespace, Queue,
     Request, Row, State, Summary, Withdrawal,
@@ -31,9 +33,10 @@ use payments_core::ledger::{Decision, Reason};
 use payments_core::scenario::Scenario;
 use payments_core::strategy::{Admission, ApplyError, Artifact, Strategy};
 use payments_core::trace::Payment;
-use rayon::prelude::*;
+use spin_pool::SpinPool;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
+use std::sync::Mutex;
 
 const NAMESPACE: &[u8] = b"_PAYMENTS_BENCH_BAJILLION";
 const OPERATOR_SEED: u64 = u64::MAX;
@@ -89,7 +92,7 @@ pub struct BajillionPartial {
     counters: Counters,
     workers: u32,
     parallel: Option<Rayon>,
-    pool: Option<rayon::ThreadPool>,
+    pool: Option<SpinPool>,
 }
 
 fn empty_queue(epoch: Epoch) -> Queue<PublicKey, u64> {
@@ -285,12 +288,7 @@ impl Strategy for BajillionPartial {
             let count = NonZeroUsize::new(workers as usize).expect("workers > 1");
             self.parallel =
                 Some(Rayon::new(ThreadPoolBuilder::new(count)).expect("commonware rayon pool"));
-            self.pool = Some(
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(workers as usize)
-                    .build()
-                    .expect("worker thread pool"),
-            );
+            self.pool = Some(SpinPool::new(workers as usize));
         } else {
             self.parallel = None;
             self.pool = None;
@@ -319,26 +317,28 @@ impl Strategy for BajillionPartial {
         // Verify each request and pre-compute the operator countersignature in one parallel
         // pass. Any pre-computed signature for a rejected payment is dropped and never stored
         // or counted.
-        let verified_list: Vec<_> = pool.install(|| {
-            req_slice
-                .par_iter()
-                .map(|request| {
-                    let request = request.as_ref()?;
-                    let verified = request.verify::<Sha256>(namespace, epoch).ok()?;
-                    let pre_ack = (request.epoch == epoch).then(|| {
-                        let state = SenderState {
-                            epoch,
-                            account: request.account.clone(),
-                            payments: request.payments,
-                            previous: request.previous,
-                        };
-                        let ack = state.acknowledge(operator, namespace);
-                        (state, ack)
-                    });
-                    Some((verified, pre_ack))
-                })
-                .collect()
+        let slots: Vec<Mutex<Option<_>>> = (0..req_slice.len()).map(|_| Mutex::new(None)).collect();
+        pool.execute(req_slice.len(), |idx| {
+            let result = req_slice[idx].as_ref().and_then(|request| {
+                let verified = request.verify::<Sha256>(namespace, epoch).ok()?;
+                let pre_ack = (request.epoch == epoch).then(|| {
+                    let state = SenderState {
+                        epoch,
+                        account: request.account.clone(),
+                        payments: request.payments,
+                        previous: request.previous,
+                    };
+                    let ack = state.acknowledge(operator, namespace);
+                    (state, ack)
+                });
+                Some((verified, pre_ack))
+            });
+            *slots[idx].lock().expect("slot lock") = result;
         });
+        let verified_list: Vec<_> = slots
+            .into_iter()
+            .map(|slot| slot.into_inner().expect("slot inner"))
+            .collect();
 
         let mut decisions = Vec::with_capacity(payments.len());
         let mut verified_iter = verified_list.into_iter();
