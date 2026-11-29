@@ -57,6 +57,7 @@ Record all of:
 - The current-crate tests need a full (non-sparse) workspace checkout; the first sparse attempt failed with a missing `actor/Cargo.toml`.
 - The legacy harness was not executed. Its 16-worker requirement is recorded as an unexecuted safety deviation.
 - The preliminary finding that validator settle is store-free was wrong. `Checked::settle` stages QMDB batches.
+- 2026-11-28 gap-fill of the Stage 00 comparison (docs only, no increment started): Circle's developer docs describe net balance changes per batch, so the earlier "no netting" statement was corrected in `docs/research/architecture-primer.md` and `docs/stage-00-evidence.md`; Base's EIP-2537 support is now confirmed. Verified with `git diff --check` (clean).
 
 - The merged current Commonware crate has no official clearing benchmark target. Stage 00 now uses current end-to-end tests for smoke evidence and the unmerged PR #4664 harness only for labeled historical replication.
 
