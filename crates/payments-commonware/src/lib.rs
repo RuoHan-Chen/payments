@@ -296,13 +296,7 @@ impl Strategy for BajillionPartial {
     }
 
     fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
-        let Some(pool) = self.pool.as_ref() else {
-            return payments
-                .iter()
-                .map(|payment| self.submit(payment))
-                .collect();
-        };
-        if payments.len() <= 1 {
+        if self.pool.is_none() || payments.len() <= 1 {
             return payments
                 .iter()
                 .map(|payment| self.submit(payment))
@@ -314,6 +308,7 @@ impl Strategy for BajillionPartial {
         let epoch = self.epoch;
         let namespace = &self.namespace;
         let operator = &self.operator;
+        let pool = self.pool.as_mut().expect("pool checked above");
         // Verify each request and pre-compute the operator countersignature in one parallel
         // pass. Any pre-computed signature for a rejected payment is dropped and never stored
         // or counted.

@@ -15,6 +15,7 @@ struct Job {
     generation: AtomicUsize,
     done: AtomicUsize,
     parked: AtomicUsize,
+    panicked: AtomicBool,
     shutdown: AtomicBool,
     park_lock: Mutex<usize>,
     park_cv: Condvar,
@@ -36,6 +37,7 @@ impl SpinPool {
             generation: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
             parked: AtomicUsize::new(0),
+            panicked: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             park_lock: Mutex::new(0),
             park_cv: Condvar::new(),
@@ -58,7 +60,11 @@ impl SpinPool {
 
     /// Runs `f(index)` for every `index` in `0..count` across `self.workers` threads (the calling
     /// thread participates as worker 0) and blocks until all indices have completed.
-    pub(crate) fn execute<F>(&self, count: usize, f: F)
+    ///
+    /// Takes `&mut self` so Rust's borrow checker enforces exclusive dispatch for the shared job
+    /// slots at compile time. If any worker panics, all workers still complete and this method
+    /// panics after the barrier rather than hanging.
+    pub(crate) fn execute<F>(&mut self, count: usize, f: F)
     where
         F: Fn(usize) + Sync,
     {
@@ -72,13 +78,15 @@ impl SpinPool {
             return;
         }
         let trait_obj: &(dyn Fn(usize) + Sync) = &f;
-        // SAFETY: `trait_obj` is a wide pointer (data, vtable). We clear both pointers and wait
-        // for every worker to finish before returning, so `f` outlives all worker invocations.
+        // SAFETY: `trait_obj` is a wide pointer (data, vtable). `&mut self` guarantees exclusive
+        // access to `self.job`, and `WaitGuard` waits for every worker to finish and clears both
+        // pointers before `execute` returns (even on unwind), so `f` outlives all worker calls.
         let (data, vtable): (*const (), *const ()) = unsafe { std::mem::transmute(trait_obj) };
         self.job.func.store(data as *mut (), Ordering::Relaxed);
         self.job.vtable.store(vtable as *mut (), Ordering::Relaxed);
         self.job.count.store(count, Ordering::Relaxed);
         self.job.done.store(0, Ordering::Relaxed);
+        self.job.panicked.store(false, Ordering::Relaxed);
 
         let next_gen = self.job.generation.load(Ordering::Relaxed) + 1;
         self.job.generation.store(next_gen, Ordering::SeqCst);
@@ -114,6 +122,10 @@ impl SpinPool {
         while idx < count {
             f(idx);
             idx += self.workers;
+        }
+        drop(_guard);
+        if self.job.panicked.load(Ordering::Acquire) {
+            panic!("spin pool worker panicked");
         }
     }
 }
@@ -171,14 +183,20 @@ fn worker_loop(worker_id: usize, workers: usize, spin_limit: u32, job: &Job) {
         let count = job.count.load(Ordering::Relaxed);
         let data = job.func.load(Ordering::Relaxed) as *const ();
         let vtable = job.vtable.load(Ordering::Relaxed) as *const ();
-        // SAFETY: `execute` populated `(data, vtable)` from a live `&(dyn Fn(usize) + Sync)` and
-        // waits until `done` reaches `workers - 1` before returning.
+        // SAFETY: `execute` takes `&mut self` (exclusive dispatch), populated `(data, vtable)` from
+        // a live `&(dyn Fn(usize) + Sync)`, and waits until `done` reaches `workers - 1` before
+        // returning.
         let func: &(dyn Fn(usize) + Sync) = unsafe { std::mem::transmute((data, vtable)) };
 
-        let mut idx = worker_id;
-        while idx < count {
-            func(idx);
-            idx += workers;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut idx = worker_id;
+            while idx < count {
+                func(idx);
+                idx += workers;
+            }
+        }));
+        if outcome.is_err() {
+            job.panicked.store(true, Ordering::Release);
         }
         job.done.fetch_add(1, Ordering::Release);
     }
@@ -192,7 +210,7 @@ mod tests {
 
     #[test]
     fn executes_every_index_across_generations() {
-        let pool = SpinPool::new(4);
+        let mut pool = SpinPool::new(4);
         for count in [0, 1, 2, 3, 4, 7, 16] {
             let hits: Vec<AtomicUsize> = (0..count).map(|_| AtomicUsize::new(0)).collect();
             pool.execute(count, |idx| {
@@ -210,7 +228,7 @@ mod tests {
 
     #[test]
     fn wakes_cleanly_after_workers_park() {
-        let pool = SpinPool::new(4);
+        let mut pool = SpinPool::new(4);
         let sum = AtomicUsize::new(0);
         pool.execute(8, |idx| {
             sum.fetch_add(idx + 1, Ordering::Relaxed);
@@ -225,5 +243,25 @@ mod tests {
             sum2.fetch_add(idx + 1, Ordering::Relaxed);
         });
         assert_eq!(sum2.load(Ordering::Relaxed), 36);
+    }
+
+    #[test]
+    fn worker_panic_propagates_without_hanging() {
+        let mut pool = SpinPool::new(4);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.execute(4, |idx| {
+                if idx == 1 {
+                    panic!("deliberate worker panic");
+                }
+            });
+        }));
+        assert!(result.is_err(), "worker panic must propagate to caller");
+
+        // Pool remains usable on subsequent generations after catching the worker panic.
+        let sum = AtomicUsize::new(0);
+        pool.execute(4, |idx| {
+            sum.fetch_add(idx + 1, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 10);
     }
 }
