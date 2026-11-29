@@ -21,6 +21,10 @@ pub struct BenchConfig {
     /// without a grouped check run only at 1.
     #[serde(default = "default_verify_batches")]
     pub verify_batches: Vec<usize>,
+    /// Worker counts to run. 1 runs sequentially on the calling thread; larger values parallelize
+    /// stateless cryptographic work across that many workers while keeping admission ordered.
+    #[serde(default = "default_workers")]
+    pub workers: Vec<u32>,
     /// Accepted payments per close for the batched strategies.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
@@ -58,6 +62,10 @@ fn default_verify_batches() -> Vec<usize> {
     vec![1]
 }
 
+fn default_workers() -> Vec<u32> {
+    vec![1]
+}
+
 fn default_batch_size() -> usize {
     1_000
 }
@@ -78,6 +86,9 @@ impl BenchConfig {
         }
         if config.verify_batches.is_empty() || config.verify_batches.contains(&0) {
             return Err("verify_batches must hold positive group sizes".into());
+        }
+        if config.workers.is_empty() || config.workers.contains(&0) {
+            return Err("workers must hold positive worker counts".into());
         }
         if config.batch_size == 0 || config.repetitions == 0 {
             return Err("batch_size and repetitions must be positive".into());

@@ -54,6 +54,47 @@ fn uniform_trace_matches_reference() {
 }
 
 #[test]
+fn multi_worker_replay_matches_reference() {
+    for (workload, initial_balance) in [
+        (Workload::Uniform, 10_000),
+        (Workload::RepeatedPairs { pairs: 20 }, 10_000_000),
+    ] {
+        let mut s = scenario(workload, 1_000);
+        s.initial_balance = initial_balance;
+        let reference = run(&s);
+        let payments: Vec<Payment> = TraceGenerator::new(&s).collect();
+        let decisions: Vec<Decision> = reference.manifest.iter().map(|e| e.decision).collect();
+        let batch_size = 100;
+        let mut adapter = BajillionPartial::new(&s, &payments, &decisions, batch_size);
+        adapter.set_workers(4);
+        let mut got = Vec::with_capacity(payments.len());
+        let mut index = 0;
+        while index < payments.len() {
+            let remaining = batch_size.saturating_sub(adapter.pending()).max(1);
+            let chunk_len = 4usize.min(remaining).min(payments.len() - index);
+            got.extend(adapter.submit_chunk(&payments[index..index + chunk_len]));
+            index += chunk_len;
+            if adapter.pending() >= batch_size {
+                let artifact = adapter.close().unwrap();
+                adapter.apply(&artifact).unwrap();
+                assert_eq!(adapter.settled_balances(), adapter.admitted_balances());
+            }
+        }
+        if let Some(artifact) = adapter.close() {
+            adapter.apply(&artifact).unwrap();
+        }
+        assert_eq!(got, decisions);
+        assert_eq!(
+            hash_balances(adapter.settled_balances()),
+            reference.final_hash
+        );
+        let counters = adapter.counters();
+        assert_eq!(counters.faults, 0);
+        assert_eq!(counters.states_acknowledged, reference.counts.accepted);
+    }
+}
+
+#[test]
 fn repeated_pair_trace_matches_reference() {
     let mut scenario = scenario(Workload::RepeatedPairs { pairs: 20 }, 2_000);
     scenario.initial_balance = 10_000_000;

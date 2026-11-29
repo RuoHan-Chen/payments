@@ -1,0 +1,15 @@
+# Multi-worker scaling comparison across all local strategies (1, 4, 8, and 16 workers).
+# The design document caps concurrency at 4 workers on the Apple M4. Rows with 8 and 16 workers
+# are outside the design's 4-worker cap and are labelled accordingly; 16 workers is a Linux-only
+# comparison row beside Commonware's own 16-worker legacy harness (PR #4664).
+name = "m4-workers"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+gateway_model = true
+workers = [1, 4, 8, 16]
+batch_size = 1000
+warmups = 1
+repetitions = 5

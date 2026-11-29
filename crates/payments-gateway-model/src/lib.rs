@@ -18,6 +18,7 @@ use payments_core::strategy::{Admission, ApplyError, Artifact, Strategy};
 use payments_core::{Decision, Payment, Reason, Scenario};
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
 use secp256k1::ecdsa::RecoverableSignature;
 use secp256k1::{Message, PublicKey, SecretKey, SECP256K1};
 use sha3::{Digest, Keccak256};
@@ -132,6 +133,8 @@ pub struct GatewayModel {
     held: Vec<Payment>,
     settled: Vec<u64>,
     counters: Counters,
+    workers: u32,
+    pool: Option<rayon::ThreadPool>,
 }
 
 impl GatewayModel {
@@ -184,6 +187,8 @@ impl GatewayModel {
             held: Vec::new(),
             settled,
             counters: Counters::default(),
+            workers: 1,
+            pool: None,
         }
     }
 
@@ -220,6 +225,65 @@ impl Strategy for GatewayModel {
         decision
     }
 
+    fn set_workers(&mut self, workers: u32) {
+        let workers = workers.max(1);
+        if workers == self.workers {
+            return;
+        }
+        self.workers = workers;
+        self.pool = if workers > 1 {
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers as usize)
+                    .build()
+                    .expect("worker thread pool"),
+            )
+        } else {
+            None
+        };
+    }
+
+    fn submit_chunk(&mut self, payments: &[Payment]) -> Vec<Decision> {
+        let Some(pool) = self.pool.as_ref() else {
+            return payments
+                .iter()
+                .map(|payment| self.submit(payment))
+                .collect();
+        };
+        if payments.len() <= 1 {
+            return payments
+                .iter()
+                .map(|payment| self.submit(payment))
+                .collect();
+        }
+        let signed = &self.signed;
+        let accounts = signed.addresses.len();
+        let authorized: Vec<bool> = pool.install(|| {
+            payments
+                .par_iter()
+                .map(|payment| {
+                    (payment.payer as usize) < accounts
+                        && (payment.payee as usize) < accounts
+                        && signed.authorized(payment)
+                })
+                .collect()
+        });
+        let mut decisions = Vec::with_capacity(payments.len());
+        for (payment, ok) in payments.iter().zip(authorized) {
+            let mut checked = false;
+            let decision = self.admission.admit_with(payment, || {
+                checked = true;
+                ok
+            });
+            self.counters.authorizations_checked += u64::from(checked);
+            if decision == Decision::Accepted {
+                self.pending.push(payment.clone());
+            }
+            decisions.push(decision);
+        }
+        decisions
+    }
+
     fn pending(&self) -> usize {
         self.pending.len()
     }
@@ -243,11 +307,25 @@ impl Strategy for GatewayModel {
             return Err(ApplyError::WrongArtifact);
         }
         // Enclave: check every authorization again and net the batch.
-        let mut deltas: BTreeMap<u32, i128> = BTreeMap::new();
-        for payment in &self.held {
-            if !self.signed.authorized(payment) {
+        if let Some(pool) = self.pool.as_ref() {
+            let signed = &self.signed;
+            let all_ok = pool.install(|| {
+                self.held
+                    .par_iter()
+                    .all(|payment| signed.authorized(payment))
+            });
+            if !all_ok {
                 return Err(ApplyError::Malformed);
             }
+        } else {
+            for payment in &self.held {
+                if !self.signed.authorized(payment) {
+                    return Err(ApplyError::Malformed);
+                }
+            }
+        }
+        let mut deltas: BTreeMap<u32, i128> = BTreeMap::new();
+        for payment in &self.held {
             let amount = i128::from(payment.amount);
             *deltas.entry(payment.payer).or_insert(0) -= amount;
             *deltas.entry(payment.payee).or_insert(0) += amount;

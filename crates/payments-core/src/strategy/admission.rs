@@ -2,6 +2,7 @@ use crate::ledger::{Decision, Reason};
 use crate::scenario::Scenario;
 use crate::trace::{verifying_keys, Payment};
 use ed25519_dalek::{Signature, VerifyingKey};
+use rayon::prelude::*;
 use std::collections::HashSet;
 
 /// Admission state shared by the strategies: the same base checks, in the same order, for each.
@@ -11,6 +12,8 @@ pub struct Admission {
     next_seq: Vec<u64>,
     seen_ids: HashSet<u64>,
     keys: Vec<VerifyingKey>,
+    workers: u32,
+    pool: Option<rayon::ThreadPool>,
 }
 
 impl Admission {
@@ -25,6 +28,52 @@ impl Admission {
             next_seq: vec![0; accounts],
             seen_ids: HashSet::new(),
             keys: verifying_keys(scenario),
+            workers: 1,
+            pool: None,
+        }
+    }
+
+    /// Configures the worker pool for parallel strict signature verification.
+    pub fn set_workers(&mut self, workers: u32) {
+        let workers = workers.max(1);
+        if workers == self.workers {
+            return;
+        }
+        self.workers = workers;
+        self.pool = if workers > 1 {
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers as usize)
+                    .build()
+                    .expect("worker thread pool"),
+            )
+        } else {
+            None
+        };
+    }
+
+    fn verify_one(&self, payment: &Payment) -> bool {
+        let signature = Signature::from_bytes(&payment.signature);
+        self.keys.get(payment.payer as usize).is_some_and(|key| {
+            key.verify_strict(&payment.signing_message(), &signature)
+                .is_ok()
+        })
+    }
+
+    /// Checks each payment's payer signature individually with `verify_strict`, in parallel when
+    /// more than one worker is configured. Preserves exact `verify_strict` semantics.
+    pub(super) fn verify_strict_chunk(&self, payments: &[Payment]) -> Vec<bool> {
+        match &self.pool {
+            Some(pool) if payments.len() > 1 => pool.install(|| {
+                payments
+                    .par_iter()
+                    .map(|payment| self.verify_one(payment))
+                    .collect()
+            }),
+            _ => payments
+                .iter()
+                .map(|payment| self.verify_one(payment))
+                .collect(),
         }
     }
 
@@ -203,5 +252,24 @@ mod tests {
         let grouped = Admission::new(&scenario);
         let accepted = (0..64).any(|_| grouped.verify_many(std::slice::from_ref(&payment))[0]);
         assert!(accepted, "batch verification never accepted the signature");
+    }
+
+    #[test]
+    fn parallel_strict_verification_matches_single_worker() {
+        let scenario = scenario();
+        let mut payments: Vec<Payment> = TraceGenerator::new(&scenario).collect();
+        payments[5].signature[0] ^= 1;
+        for (mut single, mut parallel) in strategy::all(&scenario)
+            .into_iter()
+            .zip(strategy::all(&scenario))
+        {
+            parallel.set_workers(4);
+            for chunk in payments.chunks(4) {
+                let got = parallel.submit_chunk(chunk);
+                let expected: Vec<Decision> = chunk.iter().map(|p| single.submit(p)).collect();
+                assert_eq!(got, expected, "{}", single.name());
+            }
+            assert_eq!(parallel.admitted_balances(), single.admitted_balances());
+        }
     }
 }
