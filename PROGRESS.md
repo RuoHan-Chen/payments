@@ -221,6 +221,11 @@ Non-goals: no Rust source change, no M4 results, no saturation run of the sweep.
     - All other strategies (`individual`, `ordered-batch`, `net-clearing`, `gateway-model`) also measured at 1, 4, 8, and labelled 16 workers in `results/linux-smoke/m4-workers/records.csv` (`python3 scripts/analyze_workers.py results/linux-smoke/m4-workers/records.csv`).
   - Design document stays as written (4-worker M4 cap); 8w and 16w rows are explicitly labelled as outside the M4 cap, and 16w is a Linux-only comparison row beside Commonware's 16-worker legacy harness.
   - Tradeoff: parallel chunk submission raises `submit_p99_us` (5.4x–6.4x at 4w on `bajillion-partial`, ~330–393 us vs ~61 us) due to chunk barrier max-of-W latency and Rayon thread-pool wakeup jitter, and increases CPU seconds per 1M accepted by +31–42%.
+- Close/apply-only parallelism (`bench/m4-close-only.toml`, `results/linux-smoke/m4-close-only`, `parallel_submit = false`):
+  - Keeps `submit` strictly single-threaded per payment while parallelizing `Close::assemble`, `Close::matrix`, `Close::check`, and Gateway settlement rechecks (`workers = [1, 4, 8, 16]`, 5 paired reps + 1 warmup, commit `7f3ee01`, 200/200 valid, peak RSS 0.16 GiB).
+  - `bajillion-partial` uniform 100K: 12,679 /s (1w) -> 16,687 /s (4w, within M4 cap, 1.32x; `apply` 3.13 -> 1.20 s; `submit p99` 60.5 -> 60.2 us, CI includes 0) -> 17,745 /s (8w, outside M4 cap, 1.40x; `submit p99` 62.1 us, CI includes 0) -> 17,458 /s (16w, outside M4 cap / Commonware 16w comparison, 1.38x; `submit p99` 62.3 us, CI includes 0).
+  - `bajillion-partial` repeated-pairs 100K: 20,370 /s (1w) -> 21,222 /s (4w, +4.2%, CI includes 0 because `apply` is only 6.6% of repeated-pairs; `apply` 0.33 -> 0.16 s; `submit p99` 60.8 -> 61.5 us).
+  - `gateway-model` also gains +54% at 4w on uniform (15,543 -> 23,934 /s) and +52% on repeated-pairs (15,768 -> 23,967 /s) with flat `submit p99` (~40.7 -> 41.0 us).
 
 ## Risks
 
