@@ -112,6 +112,35 @@ Each idea lists the research it borrows from, what it would change, what it cost
 - **Cost or risk:** the recipient now depends on two operators and two closes. This is the largest design of the list and the easiest to get subtly wrong.
 - **Documentation deliverable:** a protocol sketch and a list of the failure cases, without a security claim.
 
+### Idea 10. Tolerant settlement: let small misses carry forward instead of treating them as faults
+
+This idea is the project owner's. Stated in his terms: a micropayment does not always have to settle; it is enough that settlement stays above some percentage, the way card networks absorb a loss rate, and a miss can be made up by paying more next time.
+
+- **Borrowed from:**
+  - Rivest and Shamir, "PayWord and MicroMint". **Fact, quoted:** "We 'don't sweat the small stuff': a user who loses a micropayment is similar to someone who loses a nickel in a candy machine ... Large-scale and/or persistent fraud must be detected and eliminated, but if the scheme delivers a volume of payments to the right parties that is roughly correct, we're happy." Their remedy for a persistent cheater is blacklisting, not per-payment enforcement.
+  - Lottery micropayments (Idea 2), which already accept that each payment is correct only on average.
+  - Card networks, which price an expected loss rate into fees instead of preventing every loss. No paper was read for this; treat it as an analogy.
+- **Targets:** P3, P4, P5, and P2 for dust.
+- **Why it is a missing piece:** Bajillion is all-or-nothing about correctness. Any provable omission, however small, halts the operator, and every recipient must be ready to prove one. For a $0.000001 payment the cost of holding the receipt, fetching openings and filing a challenge is far larger than the payment. Circle's design has the opposite gap: no remedy at all. Nothing in either design says "a small shortfall is acceptable and here is how it is repaid".
+- **Idea, in three parts:**
+  1. *Tolerance band.* A recipient accepts a shortfall of up to a set amount, or a set percentage, per sender per epoch without challenging. Only a shortfall above the band is a fault.
+  2. *Carry-forward.* The shortfall is recorded as owed and added to the next settlement for that pair. Bajillion's entries are already cumulative within an epoch, so the natural extension is a running balance per pair across epochs that the next close must cover. If it does, nothing else happens.
+  3. *Cut-off.* A recipient stops serving a sender or an operator whose carried shortfall keeps growing, and only then falls back to a challenge. This is PayWord's blacklist rule.
+- **What it could save:**
+  - Recipients would not need to watch every epoch, only to compare running totals occasionally. That shrinks the watcher of Idea 4 to an occasional audit.
+  - An operator could leave pairs with tiny totals out of a close and settle them once they accumulate, which cuts the pair count that drives dealing size.
+  - Small payments would not need to wait for a challenge window before being treated as done.
+- **Cost or risk:**
+  - Someone bears the loss. With a band of ε per pair per epoch, a dishonest operator can keep up to ε times the number of pairs every epoch without ever being challengeable. The band must be sized so that this total is smaller than what the operator would lose by being cut off.
+  - It changes the guarantee from "the operator cannot omit without being provably caught" to "the operator cannot omit much". That has to be stated plainly.
+  - The protocol currently halts on any proven fault. A band means the contract, or only the recipients, must tell a tolerated shortfall from a fault. Keeping the band purely as recipient policy, with no contract change, is the simpler version.
+  - A carried balance across epochs is new state that the current design avoids by binding each receipt to one epoch.
+- **Documentation deliverable:**
+  - The rule set (band, carry-forward, cut-off) in two versions: recipient policy only, and protocol-level.
+  - A loss bound: the most an operator or payer can take as a function of band size, number of pairs and epochs before cut-off.
+  - A cost comparison: expected loss under the band against the cost of watching and challenging that the band removes.
+  - A short section on why this is acceptable for agent micropayments and not for large payments, with the threshold where Idea 8 should take over.
+
 ### Considered and set aside
 
 - **Running the operator in a TEE to shorten the challenge window.** Circle and Teechain rely on enclaves. The Commonware post argues that a TEE, like a certificate or a proof, can only vouch for the published close and cannot rule out an omitted receipt. Document the argument; do not build on it.
@@ -119,11 +148,12 @@ Each idea lists the research it borrows from, what it would change, what it cost
 
 ## 3. Choices for the project
 
-Ranked by how well each fits a class project that must stay documentation-only and still say something new.
+Listed with the best fit first, for a class project that must stay documentation-only and still say something new.
 
 | Choice | Ideas | What you hand in | Effort | New contribution | Main risk |
 |---|---|---|---|---|---|
-| **A. Epoch-length and workload model** (recommended) | 1, with 6 as a section | An analytical model with worked examples, grounded in the repository's existing byte counts | Low to medium | A rule for picking epoch length that Commonware has not published | Workload assumptions are invented |
+| **F. Tolerant settlement** (recommended) | 10, with 4 as the fallback and 2 as the comparison | A rule set, a loss bound and a cost comparison | Medium | A settlement guarantee neither Bajillion nor Circle offers; it is your own insight | The loss bound must hold against a deliberately dishonest operator |
+| **A. Epoch-length and workload model** (second choice) | 1, with 6 as a section | An analytical model with worked examples, grounded in the repository's existing byte counts | Low to medium | A rule for picking epoch length that Commonware has not published | Workload assumptions are invented |
 | **B. Recipient safety design** | 4, with 7 as a section | A watcher protocol, a compensation rule and a threat model | Medium | Addresses the limit the protocol admits it has | Bond sizing is an economics argument, hard to make rigorous |
 | **C. Related-work positioning** | 5, 8, and the set-aside list | A comparison of Bajillion with NOCUST, FastPay, Plasma and lottery payments | Low | The primer compares products; this compares research designs | Least original |
 | **D. Hybrid lottery layer** | 2, with 3 as the alternative | A hybrid protocol sketch with a variance analysis | Medium | A concrete answer to Bajillion's weak workload | Adds a protocol; needs careful probability |
@@ -135,7 +165,7 @@ Questions that decide between them:
 2. Do you want the write-up to reuse this repository's measurements? If yes, A is the only choice that does so directly.
 3. How much probability or cryptography do you want to defend in front of the class? D and B need the most.
 
-A and C combine well: C is the background chapter and A is the contribution.
+F is recommended because it is original, it fits a documentation-only project (the contribution is a rule and a bound, not code), and it follows directly from the oldest micropayment paper on the list. A supports it: the epoch model supplies the pair counts the loss bound needs. C is the background chapter for either.
 
 ## 4. Papers
 
