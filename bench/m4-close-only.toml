@@ -1,0 +1,17 @@
+# Close/apply-only parallelism across Bajillion and Gateway (1, 4, 8, and labelled 16 workers).
+# Keeps `submit` strictly single-threaded per payment (zero chunk-barrier submit p99 overhead)
+# while parallelizing `Close::assemble`, `Close::matrix`, `Close::check`, and Gateway settlement
+# rechecks. Rows with 8 and 16 workers are outside the design's 4-worker M4 cap and labelled as
+# such; 16 workers is a Linux-only comparison row beside Commonware's 16-worker legacy harness.
+name = "m4-close-only"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+gateway_model = true
+workers = [1, 4, 8, 16]
+parallel_submit = false
+batch_size = 1000
+warmups = 1
+repetitions = 5

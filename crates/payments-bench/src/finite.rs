@@ -120,12 +120,14 @@ struct Measured {
     bytes: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure(
     strategy: &mut dyn Strategy,
     trace: &[Payment],
     batch_size: usize,
     verify_batch: usize,
     workers: u32,
+    parallel_submit: bool,
     watchdog: &Watchdog,
     max_run: Duration,
 ) -> Measured {
@@ -162,7 +164,7 @@ fn measure(
     let cpu_start = process_cpu_seconds();
     let start = Instant::now();
     let mut index: usize = 0;
-    if workers > 1 && verify_batch == 1 {
+    if workers > 1 && verify_batch == 1 && parallel_submit {
         let mut next_safety_check = SAFETY_CHECK_INTERVAL;
         while index < trace.len() {
             let remaining_in_close = batch_size.saturating_sub(strategy.pending()).max(1);
@@ -336,6 +338,7 @@ pub fn run_scenario(
                 config.batch_size,
                 verify_batch,
                 workers,
+                config.parallel_submit,
                 watchdog,
                 max_run,
             );
@@ -395,7 +398,7 @@ fn build_record(
     measured.submit_nanos.sort_unstable();
     // Grouped or parallel-worker latencies overlap, so their sum is not time spent; use the run
     // minus settlement.
-    let submit_seconds = if verify_batch > 1 || workers > 1 {
+    let submit_seconds = if verify_batch > 1 || (workers > 1 && config.parallel_submit) {
         (measured.total - measured.close - measured.apply).as_secs_f64()
     } else {
         measured.submit_nanos.iter().sum::<u64>() as f64 / 1e9
@@ -471,6 +474,7 @@ mod tests {
             verify_batches: vec![1, 16],
             workers: vec![1],
             batch_size: 50,
+            parallel_submit: true,
             warmups: 1,
             repetitions: 2,
             order_seed: 3,
