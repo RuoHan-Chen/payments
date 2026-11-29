@@ -1,0 +1,14 @@
+# Hybrid spin-then-park worker pool for `bajillion-partial::submit_chunk` (1, 4, 8, and labelled 16 workers).
+# Rows with 8 and 16 workers are outside the design's 4-worker M4 cap and labelled as such;
+# 16 workers is a Linux-only comparison row beside Commonware's 16-worker legacy harness.
+name = "m4-spin-pool"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+gateway_model = false
+workers = [1, 4, 8, 16]
+batch_size = 1000
+warmups = 1
+repetitions = 5

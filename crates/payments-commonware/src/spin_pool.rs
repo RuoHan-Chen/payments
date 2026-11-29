@@ -88,21 +88,33 @@ impl SpinPool {
             self.job.park_cv.notify_all();
         }
 
+        let target = self.workers - 1;
+        struct WaitGuard<'a> {
+            job: &'a Job,
+            target: usize,
+        }
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                while self.job.done.load(Ordering::Acquire) < self.target {
+                    std::hint::spin_loop();
+                }
+                self.job.func.store(std::ptr::null_mut(), Ordering::Relaxed);
+                self.job
+                    .vtable
+                    .store(std::ptr::null_mut(), Ordering::Relaxed);
+            }
+        }
+        let _guard = WaitGuard {
+            job: &self.job,
+            target,
+        };
+
         // Calling thread executes its own stripe.
         let mut idx = 0;
         while idx < count {
             f(idx);
             idx += self.workers;
         }
-
-        let target = self.workers - 1;
-        while self.job.done.load(Ordering::Acquire) < target {
-            std::hint::spin_loop();
-        }
-        self.job.func.store(std::ptr::null_mut(), Ordering::Relaxed);
-        self.job
-            .vtable
-            .store(std::ptr::null_mut(), Ordering::Relaxed);
     }
 }
 
@@ -169,5 +181,49 @@ fn worker_loop(worker_id: usize, workers: usize, spin_limit: u32, job: &Job) {
             idx += workers;
         }
         job.done.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SpinPool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn executes_every_index_across_generations() {
+        let pool = SpinPool::new(4);
+        for count in [0, 1, 2, 3, 4, 7, 16] {
+            let hits: Vec<AtomicUsize> = (0..count).map(|_| AtomicUsize::new(0)).collect();
+            pool.execute(count, |idx| {
+                hits[idx].fetch_add(1, Ordering::Relaxed);
+            });
+            for (idx, hit) in hits.iter().enumerate() {
+                assert_eq!(
+                    hit.load(Ordering::Relaxed),
+                    1,
+                    "index {idx} for count {count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wakes_cleanly_after_workers_park() {
+        let pool = SpinPool::new(4);
+        let sum = AtomicUsize::new(0);
+        pool.execute(8, |idx| {
+            sum.fetch_add(idx + 1, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 36);
+
+        // Allow background workers to exhaust their spin budget and park on the condvar.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let sum2 = AtomicUsize::new(0);
+        pool.execute(8, |idx| {
+            sum2.fetch_add(idx + 1, Ordering::Relaxed);
+        });
+        assert_eq!(sum2.load(Ordering::Relaxed), 36);
     }
 }
