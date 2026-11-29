@@ -28,6 +28,10 @@ pub struct BenchConfig {
     /// Accepted payments per close for the batched strategies.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
+    /// When false, `submit` stays strictly single-threaded per payment (avoiding chunk-barrier
+    /// submit p99 overhead) while `close` and `apply` still use the configured `workers`.
+    #[serde(default = "default_parallel_submit")]
+    pub parallel_submit: bool,
     #[serde(default = "default_warmups")]
     pub warmups: u32,
     #[serde(default = "default_repetitions")]
@@ -64,6 +68,10 @@ fn default_verify_batches() -> Vec<usize> {
 
 fn default_workers() -> Vec<u32> {
     vec![1]
+}
+
+fn default_parallel_submit() -> bool {
+    true
 }
 
 fn default_batch_size() -> usize {
