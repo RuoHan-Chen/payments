@@ -169,7 +169,7 @@ def trade(root, out):
         ax.bar_label(bars, fmt="{:,.0f}", padding=2)
         ax.set_title(f"{title}\n({note})", fontsize=9)
         ax.set_ylim(0, max(values) * 1.2)
-    fig.suptitle("Grouped signature checking: 2.4 times the rate, 24 times the p99 wait (uniform 100K, shared Linux VM, 8 logical CPUs)")
+    fig.suptitle("Grouped signature checking: 2.4 times the rate, 24 times the p99 wait\n(uniform 100K, shared Linux VM, 8 logical CPUs)")
     fig.tight_layout()
     fig.savefig(out / "5-throughput-latency-trade.png", dpi=150)
     plt.close(fig)
