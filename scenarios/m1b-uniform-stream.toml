@@ -1,0 +1,8 @@
+# Seed, accounts and workload for the saturation stream. The harness replaces `payments`
+# with the stream length it needs.
+seed = 2
+accounts = 10000
+payments = 1
+
+[workload]
+kind = "uniform"

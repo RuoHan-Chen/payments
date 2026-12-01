@@ -1,0 +1,7 @@
+seed = 1
+accounts = 10000
+payments = 10000
+
+[workload]
+kind = "repeated_pairs"
+pairs = 100

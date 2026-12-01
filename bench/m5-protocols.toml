@@ -1,0 +1,13 @@
+# M5 cross-protocol comparison, local strategies: the three baselines, the partial Bajillion
+# adapter and the local model of Circle Gateway's published mechanism (`gateway-model`).
+# `gateway-model` is a model. It is not Circle Gateway and sends no traffic to Circle.
+name = "m5-protocols"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+gateway_model = true
+batch_size = 1000
+warmups = 1
+repetitions = 5

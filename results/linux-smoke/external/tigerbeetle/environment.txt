@@ -1,0 +1,5 @@
+version=TigerBeetle version 0.17.9+cc1c06a
+kernel=Linux 6.8.0-1060-aws
+cpu=Intel(R) Xeon(R) Processor
+logical_cpus=8
+date_utc=2026-11-29T05:32:04Z

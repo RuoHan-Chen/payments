@@ -1,0 +1,61 @@
+# Rerun of the Stage 07 profile, taken during review because the original raw profile was not kept.
+# Command (Linux cloud agent, 8 logical CPUs, release build, grouped verification off):
+#   sudo perf record -F 999 -g ./target/release/finite profile.toml <out>
+#   profile.toml: scenarios = [scenarios/m1-uniform-100k.toml], batch_size = 1000, warmups = 0, repetitions = 3
+#   sudo perf report --no-children --stdio -g none --percent-limit 0.05
+# 38,120 samples, whole process, including signing the trace during setup.
+# Self time summed by symbol group over all symbols: curve25519/ed25519/sha512/subtle 96.1%,
+# kernel 1.7%, payments_* 0.2%, sha256 0.1%, other 1.9%.
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 38K of event 'task-clock:ppp'
+# Event count (approx.): 38158158120
+#
+# Overhead  Command   Shared Object       Symbol
+# ........  ........  ..................  ................................................................................................................................................................
+#
+    37.08%  finite    finite              [.] <&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as <&curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as core::ops::a
+    17.44%  finite    finite              [.] curve25519_dalek::backend::serial::u64::field::FieldElement51::pow2k
+    14.58%  finite    finite              [.] <curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4::square_and_negate
+     8.34%  finite    finite              [.] <curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint::double::__Impl_double__
+     5.68%  finite    finite              [.] <&curve25519_dalek::backend::serial::u64::field::FieldElement51 as core::ops::arith::Mul>::mul
+     3.46%  finite    finite              [.] curve25519_dalek::backend::vector::scalar_mul::vartime_double_base::spec_avx2::mul::_impl_mul
+     1.78%  finite    finite              [.] _ZN4sha26sha5123x8627sha512_compress_x86_64_avx217h93ccb6f42514a660E.llvm.11919710902280605129
+     1.44%  finite    finite              [.] <curve25519_dalek::backend::serial::curve_models::AffineNielsPoint as subtle::ConditionallySelectable>::conditional_assign
+     1.20%  finite    finite              [.] <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::
+     1.14%  finite    finite              [.] <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as <&curve25519_dalek::backend::vector::avx2::edwards::ExtendedPoint as core::ops::arith::
+     0.61%  finite    finite              [.] subtle::black_box
+     0.46%  finite    finite              [.] curve25519_dalek::window::LookupTable<T>::select
+     0.38%  finite    finite              [.] <curve25519_dalek::backend::vector::avx2::edwards::CachedPoint as <curve25519_dalek::backend::vector::avx2::edwards::CachedPoint as core::convert::From<curv
+     0.38%  finite    [kernel.kallsyms]   [k] do_syscall_64
+     0.37%  finite    finite              [.] curve25519_dalek::backend::serial::u64::field::FieldElement51::as_bytes
+     0.34%  finite    finite              [.] curve25519_dalek::backend::serial::curve_models::<impl core::ops::arith::Add<&curve25519_dalek::backend::serial::curve_models::AffineNielsPoint> for &curve2
+     0.23%  finite    finite              [.] curve25519_dalek::backend::serial::u64::scalar::Scalar52::montgomery_mul
+     0.23%  finite    finite              [.] curve25519_dalek::backend::serial::curve_models::ProjectivePoint::double
+     0.21%  finite    libc.so.6           [.] 0x00000000001a096e
+     0.20%  finite    finite              [.] curve25519_dalek::field::<impl subtle::ConstantTimeEq for curve25519_dalek::backend::serial::u64::field::FieldElement51>::ct_eq
+     0.20%  finite    libc.so.6           [.] 0x00000000001a0891
+     0.15%  finite    libc.so.6           [.] __open64_nocancel
+     0.12%  finite    finite              [.] sha2::sha256::compress256
+     0.11%  finite    libc.so.6           [.] getdents64
+     0.11%  finite    finite              [.] curve25519_dalek::edwards::EdwardsPoint::is_small_order
+     0.11%  finite    finite              [.] curve25519_dalek::scalar::Scalar::reduce
+     0.10%  finite    finite              [.] curve25519_dalek::backend::serial::u64::scalar::Scalar52::from_bytes_wide
+     0.09%  finite    [vdso]              [.] 0x0000000000000c6a
+     0.09%  finite    finite              [.] curve25519_dalek::field::<impl curve25519_dalek::backend::serial::u64::field::FieldElement51>::sqrt_ratio_i
+     0.09%  finite    finite              [.] <curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4 as curve25519_dalek::backend::vector::avx2::field::FieldElement2625x4::new::__Impl_new__
+     0.08%  finite    [kernel.kallsyms]   [k] _raw_spin_lock
+     0.08%  finite    finite              [.] <curve25519_dalek::edwards::EdwardsBasepointTable as curve25519_dalek::traits::BasepointTable>::mul_base
+     0.07%  finite    finite              [.] payments_core::strategy::net::NetClearing::record
+     0.07%  finite    libc.so.6           [.] __close_nocancel
+     0.07%  finite    [kernel.kallsyms]   [k] __d_lookup
+     0.06%  finite    finite              [.] curve25519_dalek::edwards::decompress::step_1
+     0.06%  finite    finite              [.] curve25519_dalek::scalar::<impl curve25519_dalek::backend::serial::u64::scalar::Scalar52>::pack
+     0.06%  finite    libc.so.6           [.] fstatat64
+
+
+#
+#

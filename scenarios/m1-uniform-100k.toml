@@ -1,0 +1,6 @@
+seed = 1
+accounts = 10000
+payments = 100000
+
+[workload]
+kind = "uniform"

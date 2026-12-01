@@ -1,0 +1,10 @@
+# Hot-recipient skew (design M2): uniform payers; 80% of payments go to 10 popular payees.
+# The 10 and 80% are this project's choice; the design names the workload without parameters.
+seed = 1
+accounts = 10000
+payments = 100000
+
+[workload]
+kind = "hot_recipient"
+recipients = 10
+hot_share_ppm = 800000

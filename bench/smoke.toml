@@ -1,0 +1,6 @@
+# Smallest bounded harness run, for the local verification gate.
+name = "smoke"
+scenarios = ["../scenarios/smoke.toml"]
+batch_size = 10
+warmups = 0
+repetitions = 1

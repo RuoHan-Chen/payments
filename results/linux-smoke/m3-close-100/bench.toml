@@ -1,0 +1,10 @@
+# M3 close-size sweep: accepted payments per close = 100. Compare with m3-bajillion (1000).
+name = "m3-close-100"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+batch_size = 100
+warmups = 1
+repetitions = 5

@@ -1,0 +1,9 @@
+# M1 at 1M payments. Run only after m1-core completes below 80% of the memory budget.
+name = "m1-1m"
+scenarios = [
+    "../scenarios/m1-uniform-1m.toml",
+    "../scenarios/m1-repeated-pairs-1m.toml",
+]
+batch_size = 1000
+warmups = 1
+repetitions = 5

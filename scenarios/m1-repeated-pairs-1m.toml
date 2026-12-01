@@ -1,0 +1,9 @@
+seed = 1
+accounts = 10000
+# Large enough that no payer drains its balance over the trace.
+initial_balance = 10000000
+payments = 1000000
+
+[workload]
+kind = "repeated_pairs"
+pairs = 100

@@ -1,0 +1,11 @@
+# M4 optimization evaluation: grouped signature verification, before (1) against after (64).
+# Every repetition runs each strategy at both group sizes in one shuffled order.
+name = "m4-verify-batch"
+scenarios = [
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+verify_batches = [1, 64]
+batch_size = 1000
+warmups = 1
+repetitions = 10

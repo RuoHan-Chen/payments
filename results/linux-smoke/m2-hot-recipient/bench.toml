@@ -1,0 +1,9 @@
+# M2 hot-recipient workload at 100K payments: the three baselines, the partial Bajillion adapter
+# and the local Circle-style model. `gateway-model` is a model and sends no traffic to Circle.
+name = "m2-hot-recipient"
+scenarios = ["../scenarios/m2-hot-recipient-100k.toml"]
+bajillion = true
+gateway_model = true
+batch_size = 1000
+warmups = 1
+repetitions = 5

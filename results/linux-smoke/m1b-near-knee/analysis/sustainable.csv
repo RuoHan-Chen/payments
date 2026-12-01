@@ -1,0 +1,4 @@
+strategy,repetitions,median_offered_rate,min,max,median_accepted_per_second,mean_difference_vs_individual,difference_95_half_width
+individual,5,0.0,0.0,28031.0,0.0,0.0,0.0
+ordered-batch,5,28031.0,0.0,29506.0,27750.666666666668,16818.4,18251.27301622922
+net-clearing,5,28031.0,0.0,29506.0,27747.966666666667,11507.4,19572.66754069368

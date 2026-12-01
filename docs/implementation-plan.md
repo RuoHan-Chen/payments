@@ -75,6 +75,12 @@ Proceed only if the report is already viable. Select one bottleneck from profile
 
 Gate: accept only when correctness is unchanged and the paired interval excludes zero improvement without a material regression. A rejected or neutral result is valid.
 
+## Stage 08: Measured Cross-Protocol Comparison
+
+Added after Stage 07 at the owner's request. Measure Bajillion beside other protocols on the Linux VM: Commonware's legacy benchmark (16 workers, Linux VM only), TigerBeetle's own benchmark, and a local model of Circle Gateway's published mechanism on the shared traces. Never contact Circle. Report each number with its unit, timer boundary and guarantee.
+
+Gate: every local run matches the reference ledger, every external run exits successfully with raw logs checked in, and the write-up presents no cross-system ranking.
+
 ## Assignment Template
 
 > Read the complete design and implementation plan for context. Implement only **Stage NN**. Do not begin later stages. First inspect the repository and propose the smallest compatible change. Preserve machine-safety limits, run the stage verification commands, update `PROGRESS.md` with evidence, and stop at the completion gate. If Commonware's real API conflicts with the design, report the exact conflict rather than inventing an abstraction.

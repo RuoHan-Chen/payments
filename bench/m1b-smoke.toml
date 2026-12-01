@@ -1,0 +1,21 @@
+# Short saturation run for the local verification gate. Not a measurement.
+name = "m1b-smoke"
+scenario = "../scenarios/m1b-uniform-stream.toml"
+batch_size = 100
+p99_limit_ms = 10.0
+queue_sample_interval_ms = 10
+final_window_fraction = 0.5
+queue_slope_tolerance = 0.001
+confirmed_repetitions = 1
+confirm_fractions = [0.9]
+bisection_steps = 1
+calibration_payments = 2000
+headroom = 1.5
+
+[screening]
+warmup_seconds = 0.2
+measure_seconds = 0.5
+
+[confirmed]
+warmup_seconds = 0.2
+measure_seconds = 0.5

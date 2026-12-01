@@ -1,0 +1,11 @@
+# M1 minimum core comparison: finite-trace completion at 10K and 100K payments.
+name = "m1-core"
+scenarios = [
+    "../scenarios/m1-uniform-10k.toml",
+    "../scenarios/m1-repeated-pairs-10k.toml",
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+batch_size = 1000
+warmups = 1
+repetitions = 5

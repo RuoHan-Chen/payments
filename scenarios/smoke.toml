@@ -1,0 +1,8 @@
+# Smallest bounded smoke configuration. The raised injection rate exercises every rejection case in 100 payments.
+seed = 7
+accounts = 100
+payments = 100
+rejection_ppm = 50000
+
+[workload]
+kind = "uniform"

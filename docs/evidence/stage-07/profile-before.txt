@@ -1,0 +1,7 @@
+Summary of the profile taken before the Stage 07 change. The raw perf data was not kept, so
+these three numbers cannot be traced to raw records and must not be cited.
+Use profile-rerun-perf-report.txt instead.
+
+curve25519/ed25519/sha512 92.4%
+sha256 2.2%
+other 4.8%

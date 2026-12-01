@@ -1,0 +1,13 @@
+# M3 normalized-mechanism comparison: the three strategies plus the partial Bajillion adapter.
+# The adapter uses commonware-clearing's store-free helpers only (no QMDB, no certificates).
+name = "m3-bajillion"
+scenarios = [
+    "../scenarios/m1-uniform-10k.toml",
+    "../scenarios/m1-repeated-pairs-10k.toml",
+    "../scenarios/m1-uniform-100k.toml",
+    "../scenarios/m1-repeated-pairs-100k.toml",
+]
+bajillion = true
+batch_size = 1000
+warmups = 1
+repetitions = 5

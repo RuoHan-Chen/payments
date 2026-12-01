@@ -259,8 +259,8 @@ The Commonware post names two other families and why it does not use them. Neith
 - 200 ms blocks.
 - A per-transaction cap of 16,777,216 gas (EIP-7825).
 - Base reports bursts above 5,000 TPS; data-availability throttling can lower practical throughput below the gas limit.
-- A 40,000,000 gas limit per block, so 200,000,000 gas/s at the limit and 40,000,000 gas/s at the fee-market target.
-- **Estimate:** a plain ERC-20 transfer costs on the order of 50k gas. That gives about 4,000 TPS at the gas limit and about 800 TPS at the target. One on-chain transfer per payment can't come close to a million per second.
+- A 40,000,000 gas limit per block, so 200,000,000 gas/s at the limit.
+- **Estimate:** a plain ERC-20 transfer costs on the order of 50k gas. That gives about 4,000 TPS at the gas limit. One on-chain transfer per payment can't come close to a million per second.
 
 **Why Bajillion changes the equation:**
 

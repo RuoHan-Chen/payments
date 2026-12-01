@@ -1,0 +1,21 @@
+# M1B near-knee run: confirms only at 90-100% of the screening knee. Kept as noise evidence.
+name = "m1b-near-knee"
+scenario = "../scenarios/m1b-uniform-stream.toml"
+batch_size = 1000
+p99_limit_ms = 10.0
+queue_sample_interval_ms = 100
+final_window_fraction = 0.25
+queue_slope_tolerance = 0.001
+confirmed_repetitions = 5
+confirm_fractions = [0.90, 0.95, 1.0]
+bisection_steps = 4
+calibration_payments = 20000
+headroom = 1.5
+
+[screening]
+warmup_seconds = 3.0
+measure_seconds = 10.0
+
+[confirmed]
+warmup_seconds = 5.0
+measure_seconds = 30.0

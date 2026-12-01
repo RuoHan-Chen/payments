@@ -10,6 +10,10 @@
 *.pem
 *.key
 
+# Python
+__pycache__/
+*.pyc
+
 # Rust
 /target/
 **/target/

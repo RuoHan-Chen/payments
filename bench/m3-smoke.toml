@@ -1,0 +1,7 @@
+# Smallest run that includes the partial Bajillion adapter.
+name = "m3-smoke"
+scenarios = ["../scenarios/m1-uniform-10k.toml", "../scenarios/m1-repeated-pairs-10k.toml"]
+bajillion = true
+batch_size = 1000
+warmups = 0
+repetitions = 1

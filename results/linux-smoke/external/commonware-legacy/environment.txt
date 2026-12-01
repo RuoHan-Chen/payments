@@ -1,0 +1,7 @@
+commit=dd6d60cb44fb3dc05cee1efa06d957ce30df1340
+rustc=rustc 1.99.1 (58cf8f9c3 2026-10-13)
+kernel=Linux 6.8.0-1060-aws
+logical_cpus=8
+memory_kib=32866612
+fixture_workers=16
+date_utc=2026-11-29T05:19:38Z
