@@ -321,7 +321,7 @@ The owner dropped the requirement that headline measurements come from the Apple
 
 What the change does not fix: no sustainable rate passes FR6; saturation runs show stalls from the shared VM; comparisons use five repetitions, not the ten FR14 targets; `bajillion-partial` and `gateway-model` are not like for like with the baselines. Older entries below that call results "smoke evidence" or recommend M4 reruns predate this decision.
 
-Commands: `python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class`; the verification gate.
+Commands and results: `python3 scripts/plot_class.py results/linux-smoke report/linux-smoke/class` (5 figures); `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (50 passed, 0 failed), the bounded `finite` smoke run (3 records) and `git diff --check`, all passing. A follow-up after PR #20 fixed the report's remaining "smoke results" label, kept optional M4 reruns out of `results/linux-smoke`, and added the shared host and CPU count to two class chart titles.
 
 Recommended next increment: owner decision on the FR6 queue rule.
 

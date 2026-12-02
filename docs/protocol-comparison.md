@@ -139,4 +139,4 @@ scripts/run_commonware_legacy.sh /path/to/monorepo-at-dd6d60c results/linux-smok
 python3 scripts/plot_protocols.py results/linux-smoke report/linux-smoke/protocols
 ```
 
-An M4 rerun is optional. On the M4, run the first three commands only. The plot script also needs the Commonware logs, so copy them from the Linux run and keep them labeled as Linux results.
+An M4 rerun is optional. On the M4, run the first two commands with `results/m4` in place of `results/linux-smoke`, so M4 records never mix with the Linux VM's. Do not run the Commonware script there. `plot_protocols.py` labels its charts as one Linux VM and reads the Commonware logs from the same root, so use it for the Linux results only and report M4 numbers in a separate table.
