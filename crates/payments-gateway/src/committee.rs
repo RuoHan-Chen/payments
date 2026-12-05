@@ -162,7 +162,7 @@ impl RemoteCommittee {
     pub async fn attest_close(&self, bundle: &DaCloseBundle) -> Result<CommitteeAttestation> {
         let body = &bundle.body;
         let net = NetworkInfo::new(body.context.chain_id, body.context.escrow_address);
-        self.collect("/attest", bundle, close_digest(&net, &body.manifest))
+        self.collect("attest", bundle, close_digest(&net, &body.manifest))
             .await
     }
 
@@ -174,7 +174,7 @@ impl RemoteCommittee {
         let context = &request.da_bundle.body.context;
         let net = NetworkInfo::new(context.chain_id, context.escrow_address);
         self.collect(
-            "/attest-challenge",
+            "attest-challenge",
             request,
             challenge_digest(&net, request.claimed_epoch, hash),
         )
@@ -194,9 +194,10 @@ impl RemoteCommittee {
             status: "not_needed".into(),
         });
         for (i, (address, base)) in self.validators.iter().enumerate() {
-            let mut url = base.clone();
-            url.set_path(endpoint);
-            let req = self.client.post(url).json(request);
+            let req = self
+                .client
+                .post(validator_endpoint(base, endpoint))
+                .json(request);
             let address = *address;
             tasks.spawn(async move {
                 let Ok(response) = req.send().await else {
@@ -255,6 +256,15 @@ impl RemoteCommittee {
             validators: validators.into(),
         })
     }
+}
+
+fn validator_endpoint(base: &reqwest::Url, endpoint: &str) -> reqwest::Url {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .expect("HTTP validator origin")
+        .pop_if_empty()
+        .push(endpoint);
+    url
 }
 
 fn recovered_address(digest: Hash, signature: &[u8; 65]) -> Option<Address> {
@@ -345,6 +355,22 @@ pub(crate) fn encode_signatures(signatures: &[[u8; 65]]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validator_endpoints_preserve_path_prefix() {
+        for base in [
+            "https://validator.example/committee%20v1",
+            "https://validator.example/committee%20v1/",
+        ] {
+            let base = reqwest::Url::parse(base).unwrap();
+            for endpoint in ["attest", "attest-challenge"] {
+                assert_eq!(
+                    validator_endpoint(&base, endpoint).path(),
+                    format!("/committee%20v1/{endpoint}")
+                );
+            }
+        }
+    }
 
     #[test]
     fn matches_foundry_challenge_vector() {
