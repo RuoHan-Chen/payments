@@ -53,7 +53,7 @@ enum Phase {
 }
 
 enum CloseError {
-    BlockedAudit(Error),
+    Retryable(Error),
     Fatal(Error),
 }
 
@@ -754,7 +754,7 @@ impl Coordinator {
     /// Returns None for an empty epoch, leaving its number available for the next real close.
     pub async fn close_epoch(&mut self) -> Result<Option<(Manifest, String)>> {
         self.try_close_epoch().await.map_err(|error| match error {
-            CloseError::BlockedAudit(error) | CloseError::Fatal(error) => error,
+            CloseError::Retryable(error) | CloseError::Fatal(error) => error,
         })
     }
 
@@ -819,7 +819,10 @@ impl Coordinator {
             self.freeze()?;
         }
         if matches!(self.phase, Phase::Frozen) {
-            let payer_escrow = self.read_payer_escrow(0).await?;
+            let payer_escrow = self
+                .read_payer_escrow(0)
+                .await
+                .map_err(CloseError::Retryable)?;
             let signed = self.signed_close()?;
             let (mut manifest, next) = self.validate_close(&signed, &[])?;
             let debits: BTreeMap<_, _> = manifest.payer_debits.iter().copied().collect();
@@ -855,7 +858,11 @@ impl Coordinator {
             .manifest
             .clone()
             .ok_or(Error::Conflict("missing validated manifest"))?;
-        let published = self.settlement.query_epoch_root(self.epoch).await?;
+        let published = self
+            .settlement
+            .query_epoch_root(self.epoch)
+            .await
+            .map_err(CloseError::Retryable)?;
         let proof = if published.is_none() {
             self.committee_proof(&manifest).await?
         } else {
@@ -876,14 +883,19 @@ impl Coordinator {
             }
             match self.settlement.publish_close(&manifest, &proof).await {
                 Ok(hash) => hash,
-                Err(error) => match self.settlement.query_epoch_root(self.epoch).await? {
+                Err(error) => match self
+                    .settlement
+                    .query_epoch_root(self.epoch)
+                    .await
+                    .map_err(CloseError::Retryable)?
+                {
                     Some(close) => {
                         matches_published(&manifest, &close)?;
                         close.tx_hash
                     }
                     None => {
                         let _ = self.refresh_escrow_balance().await;
-                        return Err(error.into());
+                        return Err(CloseError::Retryable(error));
                     }
                 },
             }
@@ -899,7 +911,10 @@ impl Coordinator {
         Ok(Some((manifest, hash)))
     }
 
-    async fn committee_proof(&mut self, manifest: &Manifest) -> Result<Vec<u8>> {
+    async fn committee_proof(
+        &mut self,
+        manifest: &Manifest,
+    ) -> std::result::Result<Vec<u8>, CloseError> {
         let attestation = if let Some(committee) = &self.remote_committee {
             if self
                 .committee_records
@@ -908,14 +923,22 @@ impl Coordinator {
             {
                 None
             } else {
-                let hash = self.da_hashes.get(&self.epoch).ok_or(Error::Conflict(
-                    "pending close has no DA bundle for remote committee",
-                ))?;
+                let hash = self
+                    .da_hashes
+                    .get(&self.epoch)
+                    .ok_or(CloseError::Retryable(Error::Conflict(
+                        "pending close has no DA bundle for remote committee",
+                    )))?;
                 let bundle = self.da.get(*hash)?;
                 if bundle.body.manifest != *manifest {
-                    return Err(Error::Conflict("DA manifest does not match pending close"));
+                    return Err(Error::Conflict("DA manifest does not match pending close").into());
                 }
-                Some(committee.attest_close(&bundle).await?)
+                Some(
+                    committee
+                        .attest_close(&bundle)
+                        .await
+                        .map_err(CloseError::Retryable)?,
+                )
             }
         } else if let Some(committee) = self.committee.as_ref().filter(|committee| {
             !self
@@ -945,7 +968,7 @@ impl Coordinator {
         };
         let proof = &attestation.verifier_proof_hex;
         hex::decode(proof.trim_start_matches("0x"))
-            .map_err(|_| Error::Conflict("invalid journaled committee proof"))
+            .map_err(|_| Error::Conflict("invalid journaled committee proof").into())
     }
 
     async fn audit_close(&mut self, manifest: &Manifest) -> std::result::Result<(), CloseError> {
@@ -963,7 +986,7 @@ impl Coordinator {
             self.audit_attempt = Some(attempt);
         }
         if self.pending_audit_topic_missing() {
-            return Err(CloseError::BlockedAudit(Error::Conflict(
+            return Err(CloseError::Retryable(Error::Conflict(
                 "pending audit requires its original HCS topic",
             )));
         }
@@ -977,9 +1000,9 @@ impl Coordinator {
             .audit
             .record_close(attempt, &message)
             .await
-            .map_err(CloseError::BlockedAudit)?;
+            .map_err(CloseError::Retryable)?;
         if !record.matches(attempt, &message) {
-            return Err(CloseError::BlockedAudit(Error::Conflict(
+            return Err(CloseError::Retryable(Error::Conflict(
                 "HCS evidence does not match validated close",
             )));
         }
@@ -1178,7 +1201,7 @@ impl Coordinator {
         } else if !matches!(self.phase, Phase::Open) {
             match self.try_close_epoch().await {
                 Ok(_) => {}
-                Err(CloseError::BlockedAudit(error)) => {
+                Err(CloseError::Retryable(error)) => {
                     eprintln!("Epoch {} remains frozen: {error}", self.epoch);
                 }
                 Err(CloseError::Fatal(error)) => return Err(error),
