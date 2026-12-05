@@ -479,7 +479,12 @@ async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
-    use axum::{extract::OriginalUri, http::HeaderMap, routing::get, Router};
+    use axum::{
+        extract::OriginalUri,
+        http::{header, HeaderMap, HeaderValue},
+        routing::get,
+        Router,
+    };
 
     const GZIP_BODY: &str =
         "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
@@ -491,12 +496,11 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
             assert!(!headers.contains_key("cookie"));
             assert!(!headers.contains_key("authorization"));
             assert_eq!(headers["accept-encoding"], "identity");
-            let mut response_headers = vec![
-                ("content-type", "text/plain"),
-                ("set-cookie", "unexpected=1"),
-            ];
+            let mut response_headers = HeaderMap::new();
+            response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            response_headers.insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
             let body = if uri == "/news/today?edition=one" {
-                response_headers.push(("content-encoding", "gzip"));
+                response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
                 hex::decode(GZIP_BODY).unwrap()
             } else {
                 uri.to_string().into_bytes()
