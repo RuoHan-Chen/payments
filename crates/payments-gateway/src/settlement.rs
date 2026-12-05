@@ -382,14 +382,14 @@ impl EvmMerkleSettlement {
     pub async fn account_balance(&self, account: Address) -> Result<u64> {
         if let Some(token) = self.info.token {
             let data = calldata("balanceOf(address)", &[address_word(account)]);
-            return self
-                .quantity(
-                    "eth_call",
-                    json!([{"to": display_hex(&token), "data":display_hex(&data)}, "latest"]),
-                )
-                .await?
-                .try_into()
-                .map_err(|_| Error::Invalid("token balance exceeds u64 base units"));
+            return saturated_balance(
+                &self
+                    .rpc(
+                        "eth_call",
+                        json!([{"to": display_hex(&token), "data":display_hex(&data)}, "latest"]),
+                    )
+                    .await?,
+            );
         }
         self.info.tinybars(
             self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
@@ -730,14 +730,11 @@ impl SettlementAdapter for EvmMerkleSettlement {
             self.call(calldata("claimableWithdrawals(address)", &args)),
         )?;
         let soft = parse_hex::<96>(soft.as_str().unwrap_or_default())?;
-        let amount = |value| {
-            u64::try_from(quantity(value)?)
-                .map_err(|_| Error::Invalid("payer escrow quantity exceeds u64"))
-        };
         Ok(Some(PayerEscrow {
             balance: saturated_balance(&balance)?,
-            soft_amount: amount(&json!(display_hex(&soft[..32])))?,
-            forced_at: amount(&forced)?,
+            soft_amount: saturated_balance(&json!(display_hex(&soft[..32])))?,
+            forced_at: u64::try_from(quantity(&forced)?)
+                .map_err(|_| Error::Invalid("forced withdrawal timestamp exceeds u64"))?,
             claimable: saturated_balance(&claimable)?,
         }))
     }
@@ -859,6 +856,96 @@ mod tests {
         );
         assert!(saturated_balance(&json!("0x1000000000000000g")).is_err());
         assert!(saturated_balance(&json!(format!("0x{}", "f".repeat(65)))).is_err());
+    }
+
+    #[tokio::test]
+    async fn saturates_aggregate_and_payer_token_balance_reads() {
+        use axum::{routing::post, Json, Router};
+
+        let token = [1; 20];
+        let escrow = [2; 20];
+        let payer = [3; 20];
+        let large_balance = wide(19_000_000_000_000_000_000);
+        let maximal_balance = [u8::MAX; 32];
+        let soft = [large_balance, word(2), word(3)].concat();
+        let results = BTreeMap::from([
+            (
+                display_hex(&calldata("token()", &[])),
+                (escrow, display_hex(&address_word(token))),
+            ),
+            (
+                display_hex(&calldata("unallocatedEscrow()", &[])),
+                (escrow, display_hex(&maximal_balance)),
+            ),
+            (
+                display_hex(&calldata("payerEscrow(address)", &[address_word(payer)])),
+                (escrow, display_hex(&large_balance)),
+            ),
+            (
+                display_hex(&calldata(
+                    "softWithdrawals(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&soft)),
+            ),
+            (
+                display_hex(&calldata(
+                    "forcedWithdrawRequestedAt(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&word(42))),
+            ),
+            (
+                display_hex(&calldata(
+                    "claimableWithdrawals(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&large_balance)),
+            ),
+            (
+                display_hex(&calldata("balanceOf(address)", &[address_word(payer)])),
+                (token, display_hex(&maximal_balance)),
+            ),
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let router = Router::new().route(
+                "/",
+                post(move |Json(request): Json<Value>| {
+                    let result = match request["method"].as_str().unwrap() {
+                        "eth_chainId" => "0x128",
+                        "eth_getCode" => "0x01",
+                        "eth_call" => {
+                            let call = &request["params"][0];
+                            let (to, result) = &results[call["data"].as_str().unwrap()];
+                            assert_eq!(call["to"], display_hex(to));
+                            result
+                        }
+                        _ => panic!("unexpected RPC request: {request}"),
+                    };
+                    let response =
+                        Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+                    async move { response }
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let network = NetworkInfo::new(296, escrow)
+            .with_token(display_hex(&token), token)
+            .unwrap();
+        let settlement = EvmMerkleSettlement::connect(url, network, [1; 32])
+            .await
+            .unwrap();
+        assert_eq!(settlement.escrow_balance().await.unwrap(), u64::MAX);
+        assert_eq!(settlement.account_balance(payer).await.unwrap(), u64::MAX);
+        let funding = settlement.payer_escrow(payer).await.unwrap().unwrap();
+        assert_eq!(funding.balance, u64::MAX);
+        assert_eq!(funding.soft_amount, u64::MAX);
+        assert_eq!(funding.claimable, u64::MAX);
+        assert_eq!(funding.forced_at, 42);
+        server.abort();
     }
 
     #[test]
