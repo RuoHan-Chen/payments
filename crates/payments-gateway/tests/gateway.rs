@@ -10,6 +10,7 @@ use payments_gateway::{
     da::DaCloseBundle,
     display_hex,
     http::{router, App},
+    journal::{Event, Journal},
     merkle::keccak,
     parse_hex,
     proxy::Upstreams,
@@ -1126,6 +1127,59 @@ async fn interrupted_refresh_only_discards_capacity_after_epoch_transition() {
             .to_string(),
         "conflict: escrow capacity unavailable; refresh and retry"
     );
+}
+
+#[tokio::test]
+async fn unpaid_quote_spam_evicts_the_oldest_without_growing_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.jsonl");
+    let settlement = || {
+        Arc::new(MockSettlementAdapter::new(
+            NetworkInfo::new(31337, [1; 20]),
+            1_000,
+        ))
+    };
+    let mut c = coordinator(&path, settlement());
+    c.recover().await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let oldest = c.quote("city-desk", "/page").unwrap();
+    for _ in 0..2047 {
+        c.quote("city-desk", "/page").unwrap();
+    }
+    let newest = c.quote("city-desk", "/page").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(matches!(
+        c.accept("city-desk", "/page", "", auth(oldest, "evicted")),
+        Err(Error::Invalid("unknown quote"))
+    ));
+    let retry = auth(newest, "newest");
+    let mut accepted = c.accept("city-desk", "/page", "", retry.clone()).unwrap();
+    drop(c);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let restarted = coordinator(&path, settlement());
+    assert_eq!(restarted.state()["recent_crawls"][0]["path"], "/page");
+    drop(restarted);
+
+    let legacy = tempfile::tempdir().unwrap();
+    let legacy_path = legacy.path().join("journal.jsonl");
+    let (journal, events) = Journal::open(&path).unwrap();
+    drop(journal);
+    let (mut journal, _) = Journal::open(&legacy_path).unwrap();
+    journal.append(&events[0]).unwrap();
+    journal
+        .append(&Event::Quoted(*accepted.quote.take().unwrap()))
+        .unwrap();
+    journal.append(&Event::Accepted(accepted.clone())).unwrap();
+    drop(journal);
+    let mut restarted = coordinator(&legacy_path, settlement());
+    assert_eq!(
+        restarted
+            .accept("city-desk", "/page", "", retry)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+    assert_eq!(restarted.state()["recent_crawls"][0]["path"], "/page");
 }
 
 #[tokio::test]

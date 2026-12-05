@@ -38,6 +38,7 @@ use std::{
 
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
+const MAX_PENDING_QUOTES: usize = 2048;
 pub const DEFAULT_ENGINE_LANES: usize = 4;
 
 pub(crate) enum Admission {
@@ -138,6 +139,7 @@ pub struct Coordinator {
     history: CloseHistory,
     claims: Claims,
     quotes: BTreeMap<String, Quote>,
+    quote_order: VecDeque<String>,
     used_quotes: BTreeSet<String>,
     accepted: BTreeMap<String, Accepted>,
     last_paid_key: Option<String>,
@@ -269,6 +271,7 @@ impl Coordinator {
             history: BTreeMap::new(),
             claims: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            quote_order: VecDeque::new(),
             used_quotes: BTreeSet::new(),
             accepted: BTreeMap::new(),
             last_paid_key: None,
@@ -294,6 +297,18 @@ impl Coordinator {
                 config: this.config.clone(),
             })?;
         } else {
+            let legacy_paid_quotes: BTreeSet<String> =
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Accepted(record) => Some(record.quote_id.as_str()),
+                        _ => None,
+                    })
+                    .chain(recovery.records.iter().flatten().filter_map(|record| {
+                        record.metadata.get("quote_id").and_then(Value::as_str)
+                    }))
+                    .map(str::to_owned)
+                    .collect();
             let mut events = events.into_iter();
             if !matches!(events.next(), Some(Event::Open { epoch: FIRST_EPOCH, config }) if this.matches_journal_config(&config))
             {
@@ -302,6 +317,11 @@ impl Coordinator {
                 ));
             }
             for event in events {
+                if let Event::Quoted(quote) = &event {
+                    if !legacy_paid_quotes.contains(&quote.accepted.extra.quote_id) {
+                        continue;
+                    }
+                }
                 if let Event::Frozen { epoch, lane_cutoff } = &event {
                     if let Some(cutoff) = lane_cutoff {
                         recovery.validate_cutoff(*epoch, cutoff)?;
@@ -315,6 +335,7 @@ impl Coordinator {
             if matches!(this.phase, Phase::Open) {
                 this.replay_wal(wal_epochs.remove(&this.epoch), &recovery)?;
             }
+            this.quotes.clear();
             if !wal_epochs.is_empty() {
                 return Err(Error::Conflict(
                     "lane WAL contains records outside journal epochs",
@@ -355,11 +376,14 @@ impl Coordinator {
                     "WAL record belongs to a different sender lane",
                 ));
             }
-            let quote = self
-                .quotes
-                .get(&record.quote_id)
+            let quote = record
+                .quote
+                .as_deref()
+                .or_else(|| self.quotes.get(&record.quote_id))
                 .ok_or(Error::Conflict("WAL quote missing"))?;
-            if quote.accepted.extra.publisher_id != record.publisher
+            if quote.accepted.extra.quote_id != record.quote_id
+                || quote.accepted.extra.epoch != self.epoch
+                || quote.accepted.extra.publisher_id != record.publisher
                 || quote.accepted.amount != record.amount.to_string()
             {
                 return Err(Error::Conflict("WAL record does not match quote"));
@@ -609,6 +633,7 @@ impl Coordinator {
             .get(publisher)
             .ok_or(Error::NotFound("publisher"))?;
         let quote_id = hex::encode(rand::random::<[u8; 16]>());
+        let issued = now();
         let accepted = Requirements {
             scheme: x402::SCHEME.into(),
             network: x402::NETWORK.into(),
@@ -620,7 +645,7 @@ impl Coordinator {
                 binding: x402::BINDING.into(),
                 quote_id: quote_id.clone(),
                 epoch: self.epoch,
-                expires_at: now() + QUOTE_LIFETIME,
+                expires_at: issued + QUOTE_LIFETIME,
                 publisher_id: publisher.into(),
             },
         };
@@ -628,7 +653,13 @@ impl Coordinator {
             accepted: accepted.clone(),
             page: page.into(),
         };
-        self.journal.append(&Event::Quoted(quote.clone()))?;
+        while self.quote_order.front().is_some_and(|id| {
+            self.quotes.len() >= MAX_PENDING_QUOTES
+                || self.quotes[id].accepted.extra.expires_at <= issued
+        }) {
+            self.quotes.remove(&self.quote_order.pop_front().unwrap());
+        }
+        self.quote_order.push_back(quote_id.clone());
         self.quotes.insert(quote_id, quote);
         Ok(accepted)
     }
@@ -764,6 +795,7 @@ impl Coordinator {
         let record = Accepted {
             key: payload.idempotency_key.clone(),
             quote_id: payload.quote_id.clone(),
+            quote: Some(Box::new(quote.clone())),
             fingerprint,
             agent: payload.agent_id.clone(),
             publisher: publisher.into(),
@@ -870,8 +902,10 @@ impl Coordinator {
 
     fn record(&mut self, record: Accepted, approved: Arc<Approved>, accrued: u128) {
         self.open_epoch_accrued = accrued;
+        let pending_quote = self.quotes.remove(&record.quote_id);
+        self.quote_order.retain(|id| id != &record.quote_id);
         if let (Some(quote), Ok(response)) = (
-            self.quotes.get(&record.quote_id),
+            record.quote.as_deref().or(pending_quote.as_ref()),
             x402::decode::<PaymentResponse>(&record.payment_response),
         ) {
             if self.recent_crawls.len() == 10 {
@@ -1377,6 +1411,7 @@ impl Coordinator {
         self.frozen_rows = None;
         self.matrix.clear();
         self.quotes.clear();
+        self.quote_order.clear();
         self.used_quotes.clear();
     }
 
