@@ -88,7 +88,7 @@ Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. Af
 
 - The mock adapter reconstructs committed epochs, claims, and unallocated funds from the journal when it starts with an empty chain; real EVM recovery still queries the chain.
 - Control POSTs require `X-Bajillion-Control: 1` so ordinary browser cross-origin form submissions cannot invoke them. No CORS permissions are granted; the header is not operator authentication.
-- Admission caps new paid crawls at the cached unallocated escrow balance. Startup recovery, epoch close, and a state refresh read the chain; the paid crawl path does not. After an external `deposit()`, refresh `GET /api/state` to pick up the top-up. A failed balance refresh blocks new approvals until the capacity is known again, without changing retry responses for prior approvals. One gateway must coordinate the pool; the contract still rejects underfunded closes.
+- Admission caps new paid crawls at the cached unallocated escrow balance. Startup recovery, epoch close, and a state refresh read the chain; the paid crawl path does not. After an external `deposit()`, refresh `GET /api/state` to pick up the top-up. A failed or interrupted balance refresh blocks new approvals until the capacity is known again, without changing retry responses for prior approvals or preventing startup once journal and claim recovery succeed. One gateway must coordinate the pool; the contract still rejects underfunded closes.
 
 ## Current Follow-up: queue sampling and Phase 4 report
 

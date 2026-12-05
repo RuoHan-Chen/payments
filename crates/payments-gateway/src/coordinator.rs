@@ -686,7 +686,7 @@ impl Coordinator {
                 self.paid(epoch, publisher, hash)?;
             }
         }
-        self.refresh_escrow_balance().await?;
+        let _ = self.refresh_escrow_balance().await;
         Ok(())
     }
 
@@ -752,9 +752,10 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        let balance = self.settlement.escrow_balance().await;
-        self.cached_unallocated_escrow = balance.as_ref().ok().copied();
-        balance
+        self.cached_unallocated_escrow = None;
+        let balance = self.settlement.escrow_balance().await?;
+        self.cached_unallocated_escrow = Some(balance);
+        Ok(balance)
     }
 
     pub fn state(&self) -> Value {

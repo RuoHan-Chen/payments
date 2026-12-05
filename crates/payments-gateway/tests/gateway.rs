@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use commonware_codec::{Copying, Decode, Encode};
 use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
 use payments_client::{Map, Namespace, SignedRequest};
@@ -10,18 +11,21 @@ use payments_gateway::{
     parse_hex,
     registry::{key, key_bytes, Agent, Publisher, Registry},
     settlement::{
-        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, SettlementAdapter,
+        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, PublishedClose,
+        SettlementAdapter,
     },
     x402::{self, Authorization, Challenge, Payload, PaymentResponse},
-    Address,
+    Address, Error, Manifest, Payout, Result,
 };
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
+    future::{poll_fn, Future},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    task::Poll,
     time::Duration,
 };
 
@@ -318,6 +322,126 @@ async fn admission_cannot_exceed_cached_escrow_capacity() {
     assert_eq!(manifest.total_payout, 10);
     assert_eq!(mock.escrow_balance().await.unwrap(), 0);
     assert_eq!(c.state()["stats"]["epochAccruedTinybars"], "0");
+}
+
+#[tokio::test]
+async fn interrupted_close_refresh_does_not_leave_stale_capacity() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(ControlledBalance::new());
+    let mut c = coordinator(&root.path().join("journal.jsonl"), settlement.clone());
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    c.accept("city-desk", "/page", "<p>paid</p>", auth(quote, "first"))
+        .unwrap();
+
+    *settlement.mode.lock().unwrap() = BalanceRead::Pending;
+    let mut closing = Box::pin(c.close_epoch());
+    poll_fn(|cx| {
+        assert!(closing.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(closing);
+    assert_eq!(c.epoch(), 2);
+    assert_eq!(settlement.mock.escrow_balance().await.unwrap(), 0);
+    let quote = c.quote("city-desk", "/page").unwrap();
+    assert_eq!(
+        c.accept("city-desk", "/page", "<p>paid</p>", auth(quote, "second"))
+            .unwrap_err()
+            .to_string(),
+        "conflict: escrow capacity unavailable; refresh and retry"
+    );
+}
+
+#[tokio::test]
+async fn balance_outage_at_startup_preserves_existing_receipt_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.jsonl");
+    let settlement = Arc::new(ControlledBalance::new());
+    let mut original = coordinator(&path, settlement.clone());
+    original.recover().await.unwrap();
+    let quote = original.quote("city-desk", "/page").unwrap();
+    let first = auth(quote, "first");
+    let accepted = original
+        .accept("city-desk", "/page", "<p>paid</p>", first.clone())
+        .unwrap();
+    drop(original);
+
+    *settlement.mode.lock().unwrap() = BalanceRead::Unavailable;
+    let mut restarted = coordinator(&path, settlement);
+    restarted.recover().await.unwrap();
+    assert_eq!(
+        restarted
+            .accept("city-desk", "/page", "<p>paid</p>", first)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+    let quote = restarted.quote("city-desk", "/other").unwrap();
+    assert_eq!(
+        restarted
+            .accept("city-desk", "/other", "<p>paid</p>", auth(quote, "second"))
+            .unwrap_err()
+            .to_string(),
+        "conflict: escrow capacity unavailable; refresh and retry"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum BalanceRead {
+    Available,
+    Pending,
+    Unavailable,
+}
+
+struct ControlledBalance {
+    mock: MockSettlementAdapter,
+    mode: Mutex<BalanceRead>,
+}
+
+impl ControlledBalance {
+    fn new() -> Self {
+        Self {
+            mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
+            mode: Mutex::new(BalanceRead::Available),
+        }
+    }
+}
+
+#[async_trait]
+impl SettlementAdapter for ControlledBalance {
+    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
+        self.mock.publish_close(manifest).await
+    }
+
+    async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String> {
+        self.mock.claim_payout(epoch, payout).await
+    }
+
+    async fn claim_batch(&self, epoch: u64, payouts: &[Payout]) -> Result<String> {
+        self.mock.claim_batch(epoch, payouts).await
+    }
+
+    async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>> {
+        self.mock.query_epoch_root(epoch).await
+    }
+
+    async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>> {
+        self.mock.query_claim(epoch, publisher).await
+    }
+
+    async fn escrow_balance(&self) -> Result<u64> {
+        let mode = *self.mode.lock().unwrap();
+        match mode {
+            BalanceRead::Available => self.mock.escrow_balance().await,
+            BalanceRead::Pending => std::future::pending().await,
+            BalanceRead::Unavailable => Err(Error::Settlement("balance unavailable".into())),
+        }
+    }
+
+    fn network_info(&self) -> &NetworkInfo {
+        self.mock.network_info()
+    }
 }
 
 #[tokio::test]
