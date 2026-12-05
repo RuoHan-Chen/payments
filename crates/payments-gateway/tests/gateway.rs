@@ -5,8 +5,9 @@ use payments_client::{Map, Namespace, SignedRequest};
 use payments_commonware::approval::SenderState;
 use payments_gateway::{
     audit::{AuditAttempt, AuditRecord, AuditSink},
-    committee::ValidatorCommittee,
+    committee::{RemoteCommittee, ValidatorCommittee},
     coordinator::{Coordinator, PaymentReceipt},
+    da::DaCloseBundle,
     display_hex,
     http::{router, App},
     merkle::keccak,
@@ -171,6 +172,7 @@ async fn legacy_mock_journal_reopens_with_committed_history_and_receipt_replay()
                     .unwrap()
                     .remove("payerAddress");
             } else if event["event"] == "VALIDATED" {
+                event.as_object_mut().unwrap().remove("da_hash");
                 let manifest = event["manifest"].as_object_mut().unwrap();
                 manifest.remove("payerDebits");
                 manifest.remove("withdrawals");
@@ -183,6 +185,7 @@ async fn legacy_mock_journal_reopens_with_committed_history_and_receipt_replay()
     let mut recovered = coordinator(&path, mock());
     recovered.recover().await.unwrap();
     assert_eq!(recovered.epoch(), 2);
+    assert!(matches!(recovered.da_bundle(1), Err(Error::NotFound(_))));
     assert_eq!(
         recovered.registry().agents["agent"].payer_address,
         payer_address()
@@ -245,7 +248,7 @@ async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
             json!({
                 "v": 1, "epoch": 1, "claimRoot": epoch["claimRoot"], "matrixRoot": epoch["matrixRoot"],
                 "totalPayoutTinybars": "10", "activePairs": 1, "escrow": display_hex(&info.escrow),
-                "chainId": 31337,
+                "chainId": 31337, "daHash": epoch["da_hash"],
             })
         );
     }
@@ -1622,7 +1625,7 @@ async fn anvil_publish_and_claim() {
         .lines()
         .map(|line| serde_json::from_str::<payments_gateway::journal::Event>(line).unwrap())
         .find_map(|ev| match ev {
-            payments_gateway::journal::Event::Validated { manifest } => Some(manifest),
+            payments_gateway::journal::Event::Validated { manifest, .. } => Some(manifest),
             _ => None,
         })
         .unwrap();
@@ -1641,7 +1644,8 @@ async fn anvil_publish_and_claim() {
     app.abort();
     let _ = app.await;
 
-    let committee = ValidatorCommittee::new([[31; 32], [32; 32], [33; 32]]).unwrap();
+    let secrets = [[31; 32], [32; 32], [33; 32]];
+    let committee = ValidatorCommittee::new(secrets).unwrap();
     let addresses = committee.addresses();
     let constructor = format!(
         "{:064x}{:064x}{:064x}{}",
@@ -1683,11 +1687,57 @@ async fn anvil_publish_and_claim() {
         EvmMerkleSettlement::connect(url.clone(), NetworkInfo::new(31337, escrow), TEST_PAYER_KEY)
             .await
             .unwrap();
-    let (origin, app) = serve_with_payer(
-        coordinator(&path, settlement.clone()).with_committee(committee),
-        Some(signer),
+    let pending_gateway = coordinator(&path, settlement.clone());
+    let context_path = temp.path().join("validator-context.json");
+    std::fs::write(
+        &context_path,
+        serde_json::to_vec(&pending_gateway.clearing_context()).unwrap(),
     )
-    .await;
+    .unwrap();
+    let mut validators = Vec::new();
+    let mut urls = Vec::new();
+    for (secret, address) in secrets.into_iter().zip(&addresses) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = listener.local_addr().unwrap();
+        drop(listener);
+        let mut process = Anvil(
+            Command::new(env!("CARGO_BIN_EXE_payments-validator"))
+                .env_clear()
+                .env("BAJILLION_VALIDATOR_KEY", hex::encode(secret))
+                .env("BAJILLION_VALIDATOR_CONTEXT", &context_path)
+                .env("BAJILLION_VALIDATOR_BIND", bind.to_string())
+                .env("BAJILLION_RPC_URL", &url)
+                .spawn()
+                .unwrap(),
+        );
+        let endpoint = format!("http://{bind}");
+        let mut healthy = false;
+        for _ in 0..80 {
+            assert!(process.0.try_wait().unwrap().is_none());
+            if let Ok(response) = client.get(format!("{endpoint}/health")).send().await {
+                let health: Value = response.error_for_status().unwrap().json().await.unwrap();
+                assert_eq!(health["validator_address"], *address);
+                healthy = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(healthy, "validator failed to start");
+        urls.push(endpoint);
+        validators.push(process);
+    }
+    let offline = &mut validators[2].0;
+    offline.kill().unwrap();
+    offline.wait().unwrap();
+    let remote = RemoteCommittee::new(
+        addresses
+            .clone()
+            .map(|address| parse_hex(&address).unwrap()),
+        [&urls[0], &urls[1], &urls[2]],
+    )
+    .unwrap();
+    let (origin, app) =
+        serve_with_payer(pending_gateway.with_remote_committee(remote), Some(signer)).await;
     let control = |path: &str| {
         client
             .post(format!("{origin}{path}"))
@@ -1732,6 +1782,27 @@ async fn anvil_publish_and_claim() {
             > 0
     );
     assert!(settlement.query_epoch_root(2).await.unwrap().is_none());
+    let fork_path = temp.path().join("omitted-crawl.jsonl");
+    std::fs::copy(&path, &fork_path).unwrap();
+    let (fork_url, fork_app) = serve(audited_coordinator(
+        &fork_path,
+        settlement.clone(),
+        Arc::new(NoopAuditSink),
+    ))
+    .await;
+    let omitted: Value = client
+        .post(format!("{fork_url}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":PUBLISHERS[0],"page":"omitted"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    fork_app.abort();
     let withdrawal = |body: Value| control("/api/payers/agent/withdraw").json(&body).send();
     assert_eq!(
         client
@@ -1783,18 +1854,106 @@ async fn anvil_publish_and_claim() {
     assert_eq!(state["verifier_mode"], "committee-2-of-3");
     assert_eq!(
         state["history"][1]["committee"]["signers"],
-        json!(addresses)
+        json!(addresses[..2])
+    );
+    assert_eq!(
+        state["history"][1]["committee"]["validators"][2]["status"],
+        "offline"
     );
     assert_eq!(state["history"][1]["committee"]["threshold"], 2);
     assert_eq!(state["agents"][0]["payerEscrow"]["claimable"], claimable);
     assert_eq!(state["agents"][0]["payerEscrow"]["balance"], 0);
     assert_eq!(state["agents"][0]["payerEscrow"]["softAmount"], 0);
+    let bundle: DaCloseBundle = client
+        .get(format!("{origin}/api/da/2"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        display_hex(&bundle.verify_hash().unwrap()),
+        state["history"][1]["da_hash"]
+    );
+    let by_hash: DaCloseBundle = client
+        .get(format!("{origin}/api/da/by-hash/{}", bundle.da_hash))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(by_hash, bundle);
+    let mut tampered = bundle.body.clone();
+    tampered.manifest.payer_debits[0].1 += 1;
+    let tampered = DaCloseBundle::new(tampered).unwrap();
+    for validator in &urls[..2] {
+        assert_eq!(
+            client
+                .post(format!("{validator}/attest"))
+                .json(&tampered)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    let challenge: Value = control("/api/challenge/attest")
+        .json(&json!({"epoch": 2, "receipt": omitted["paymentResponse"]["extra"]["receiptB64"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(challenge["report"]["challenge_verified"], true);
+    assert_eq!(challenge["attestation"]["signers"], json!(addresses[..2]));
+    let forged = json!({
+        "da_bundle": bundle, "claimed_epoch": 2,
+        "receipt": omitted["paymentResponse"]["extra"]["receiptB64"],
+        "simulated_omitted_close": bundle.body.close,
+    });
+    assert_eq!(
+        client
+            .post(format!("{}/attest-challenge", urls[0]))
+            .json(&forged)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
     let replay_path = temp.path().join("committee-replay.jsonl");
     std::fs::copy(&path, &replay_path).unwrap();
     let restarted = coordinator(&replay_path, settlement.clone());
     assert_eq!(
         restarted.state()["history"][1]["committee"],
         state["history"][1]["committee"]
+    );
+    assert_eq!(restarted.da_bundle(2).unwrap(), bundle);
+    let mut corrupted = bundle.clone();
+    corrupted.body.manifest.payer_debits[0].1 += 1;
+    let file = temp
+        .path()
+        .join("da")
+        .join(format!("{}.json", &bundle.da_hash[2..]));
+    std::fs::write(file, serde_json::to_vec(&corrupted).unwrap()).unwrap();
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/da/by-hash/{}", bundle.da_hash))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
     );
     let claim = control("/api/epochs/2/claim")
         .json(&json!({"publisherId":PUBLISHERS[0]}))
@@ -1913,16 +2072,24 @@ async fn anvil_publish_and_claim() {
         .status()
         .is_success());
     let halt = format!(
-        "{:064x}{}{:064x}{:064x}",
+        "{:064x}{}{:064x}{:064x}{}",
         2,
-        &omission["proof_hash"].as_str().unwrap()[2..],
+        &challenge["report"]["proof_hash"].as_str().unwrap()[2..],
         96,
-        0
+        (challenge["attestation"]["verifier_proof_hex"]
+            .as_str()
+            .unwrap()
+            .len()
+            - 2)
+            / 2,
+        &challenge["attestation"]["verifier_proof_hex"]
+            .as_str()
+            .unwrap()[2..]
     );
     anvil_control(
         &client,
         &url,
-        deployer,
+        accounts[1].as_str().unwrap(),
         escrow,
         "haltWithChallenge(uint64,bytes32,bytes)",
         &halt,

@@ -9,7 +9,7 @@
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#152841,transparent 55%),var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 main{max-width:1360px;margin:auto;padding:34px 26px 64px}h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4.1vw,50px);line-height:1.12;letter-spacing:-.045em}h2{font-size:20px}h3{font-size:16px}.eyebrow,.label{font-size:11px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.eyebrow{color:var(--cyan);margin-bottom:9px}
 .subtitle{color:var(--blue);font-size:18px;margin-top:8px}.status,.row,.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.status{margin:18px 0 20px}.badge{border:1px solid var(--border);padding:5px 9px;border-radius:6px;color:var(--muted);background:#0e1724}.positive{color:var(--cyan)}
-a{color:var(--blue);overflow-wrap:anywhere}code,pre,.mono{font-family:ui-monospace,monospace}code{overflow-wrap:anywhere}
+[hidden]{display:none}a{color:var(--blue);overflow-wrap:anywhere}code,pre,.mono{font-family:ui-monospace,monospace}code{overflow-wrap:anywhere}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.panel,.kpi{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}.kpi strong{display:block;color:var(--cyan);font-size:29px;line-height:1.2;margin:8px 0;font-variant-numeric:tabular-nums;letter-spacing:-.03em}.muted,small{color:var(--muted)}.panel{margin-top:14px}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}.section-top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 button,select,input{font:inherit;padding:8px 10px;border:1px solid #465b77;border-radius:7px;background:#0b1421;color:var(--text)}button{cursor:pointer;font-weight:700}button.primary{background:var(--cyan);color:#072019;border-color:var(--cyan)}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}input{width:130px}.notice{min-height:23px;margin-top:9px;color:var(--cyan)}.error{color:#ffacae}
 .scroll{overflow:auto}table{border-collapse:separate;border-spacing:5px;width:100%;text-align:left;min-width:610px}th,td{padding:8px 9px}th{color:var(--muted);font-weight:600}tbody th{color:var(--text)}td{border-radius:6px;background:#0d1623;font-variant-numeric:tabular-nums}td.hot{background:#164436;color:#d9fff2}tbody th small,td strong,td small{display:block}
@@ -51,6 +51,11 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
     </div>
     <p class="notice" id="notice" role="status" aria-live="polite"></p>
     <button class="action" id="simulate-challenge">Simulate Omission Challenge</button>
+    <form id="attest-challenge" class="controls" hidden>
+      <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
+      <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
+      <button class="action">Collect Challenge Attestations</button>
+    </form>
     <div id="challenge-report" hidden></div>
     <div id="inspection" hidden>
       <div class="section-top"><h3>Interactive crawl inspector</h3><span class="badge positive" id="verified"></span></div>
@@ -109,7 +114,11 @@ for(const e of epochs){const box=el('article'),head=el('div',null,'section-top')
 head.append(title,button('Claim All (Batch)',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>'Batch paid · '+r.txHashes.length+' transaction(s)'),e.payouts.every(p=>p.status==='PAID')));box.append(head);
 const roots=el('div',null,'roots');for(const [name,value,url] of [['Claim root',e.claimRoot],['Matrix root',e.matrixRoot],['Close tx',e.txHash,e.hashScan]]){const r=el('div',name+' · ');r.append(link(value,url));roots.append(r)}box.append(roots);
 if(e.audit){const a=e.audit,r=el('div','HCS Consensus Log · ');r.append(link('Topic '+a.topic_id,a.hashscan_topic_url),' · ',link('Message #'+a.sequence_number,a.hashscan_message_url),' · ',link('Mirror Node',a.mirror_node_message_url));roots.append(r)}
-if(e.committee)roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' Validators Co-Signed',e.committee.signers));
+if(e.da_hash){const da=el('div','Public DA bundle · ');da.append(link(e.da_hash,'/api/da/'+e.epoch));roots.append(da)}
+if(e.committee){
+const status=el('div',null,'row'), validators=e.committee.validators||e.committee.signers.map(address=>({address,mode:'local',status:'signed'}));
+for(const v of validators)status.append(el('span',v.mode+' · '+v.status+' · '+v.address,'badge'));
+roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' Validators Co-Signed',e.committee.signers),status)}
 const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),el('small',p.publisher,'mono'));r.insertCell().textContent=fmt(p.amountTinybars)+' tb';
 const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
 const status=r.insertCell();status.append(el('strong',p.status,p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>run('/api/epochs/'+e.epoch+'/claim',{publisherId:p.publisherIds[0]},r=>'Claim paid · '+r.txHashes.length+' transaction(s)'),p.status==='PAID'))}
@@ -122,7 +131,8 @@ $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_add
 $('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
 $('epoch').textContent='Epoch '+s.epoch+' · '+s.phase;
 const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS Consensus Log · ',link(s.hcs_topic_id,s.hashscan_base_url+'/topic/'+s.hcs_topic_id));
-$('verifier').textContent=s.verifier_mode==='committee-2-of-3'?'2-of-3 Validator Committee':'Trusted-Operator MVP';$('verifier').title=s.committee_validators.join(', ');
+$('verifier').textContent=s.verifier_mode==='committee-2-of-3'?'2-of-3 Validator Committee · '+(s.committee_mode||'local'):'Trusted-Operator MVP';$('verifier').title=s.committee_validators.join(', ');
+$('attest-challenge').hidden=s.committee_mode!=='remote';
 $('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'Awaiting local preconfirmations':s.avg_approval_ms.toFixed(2)+' ms avg local preconfirmation (incl. journal sync)';
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
 $('avoided').textContent=txs?fmt(crawls-txs):'0';
@@ -141,6 +151,7 @@ $('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Common
 $('steps').replaceChildren(details('1 · 402 PAYMENT-REQUIRED',r.paymentRequired),details('2 · PAYMENT-SIGNATURE',r.paymentSignature),details('3 · 200 PAYMENT-RESPONSE · Receipt & acknowledgement',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid crawl accepted · '+r.path})};
 $('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':'Epoch '+r.epoch+' committed · '+r.txHash);
 $('simulate-challenge').onclick=()=>run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Verified simulated omission · no on-chain changes'});
+$('attest-challenge').onsubmit=e=>{e.preventDefault();run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return r.attestation.signers.length+' validator signatures collected · no halt submitted'})};
 refresh().catch(e=>notice(e.message,true));setInterval(()=>refresh().catch(e=>notice(e.message,true)),4000);
 </script>
 </body>

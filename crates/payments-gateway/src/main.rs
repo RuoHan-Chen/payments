@@ -2,7 +2,7 @@ use commonware_codec::{Copying, Decode};
 use commonware_cryptography::{ed25519::PrivateKey, Signer};
 use payments_gateway::{
     audit::{AuditSink, HcsAuditSink, NoopAuditSink},
-    committee::ValidatorCommittee,
+    committee::{RemoteCommittee, ValidatorCommittee},
     coordinator::Coordinator,
     http::{router, App},
     parse_hex,
@@ -190,7 +190,26 @@ async fn main() -> Result<()> {
         settlement,
         audit,
     )?;
-    if let Some(keys) = env::var_os("BAJILLION_VALIDATOR_KEYS") {
+    if let Ok(urls) = env::var("BAJILLION_VALIDATOR_URLS") {
+        if env::var_os("BAJILLION_VALIDATOR_KEYS").is_some() {
+            return Err(Error::Invalid(
+                "configure remote validator URLs or local keys, not both",
+            ));
+        }
+        let addresses = required("BAJILLION_VALIDATOR_ADDRESSES")?
+            .split(',')
+            .map(parse_hex::<20>)
+            .collect::<Result<Vec<_>>>()?;
+        coordinator = coordinator.with_remote_committee(RemoteCommittee::new(
+            addresses
+                .try_into()
+                .map_err(|_| Error::Invalid("provide exactly three validator addresses"))?,
+            urls.split(',')
+                .collect::<Vec<_>>()
+                .try_into()
+                .map_err(|_| Error::Invalid("provide exactly three validator URLs"))?,
+        )?);
+    } else if let Some(keys) = env::var_os("BAJILLION_VALIDATOR_KEYS") {
         let keys = keys
             .to_str()
             .ok_or(Error::Invalid("invalid validator keys"))?;
