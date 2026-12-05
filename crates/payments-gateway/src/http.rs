@@ -226,12 +226,13 @@ fn article(name: &str, publisher: &str, page: &str) -> String {
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
     let mut coordinator = app.coordinator.lock().await;
-    let mut state = coordinator.state();
-    state["escrow_balance_tinybars"] = json!(coordinator
+    let balance = coordinator
         .refresh_escrow_balance()
         .await
         .ok()
-        .map(|amount| amount.to_string()));
+        .map(|amount| amount.to_string());
+    let mut state = coordinator.state();
+    state["escrow_balance_tinybars"] = json!(balance);
     Json(state)
 }
 

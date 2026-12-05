@@ -653,6 +653,7 @@ enum BalanceRead {
 struct ControlledBalance {
     mock: MockSettlementAdapter,
     mode: Mutex<BalanceRead>,
+    halted: AtomicBool,
 }
 
 impl ControlledBalance {
@@ -660,6 +661,7 @@ impl ControlledBalance {
         Self {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
             mode: Mutex::new(BalanceRead::Available),
+            halted: AtomicBool::new(false),
         }
     }
 }
@@ -695,9 +697,46 @@ impl SettlementAdapter for ControlledBalance {
         }
     }
 
+    async fn escrow_halted(&self) -> Result<bool> {
+        Ok(self.halted.load(Ordering::Relaxed))
+    }
+
     fn network_info(&self) -> &NetworkInfo {
         self.mock.network_info()
     }
+}
+
+#[tokio::test]
+async fn halted_escrow_rejects_new_admissions_but_preserves_replays_and_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("halted.jsonl");
+    let mut settlement = ControlledBalance::new();
+    settlement.mock = MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 1_000);
+    let settlement = Arc::new(settlement);
+    let mut c = coordinator(&path, settlement.clone());
+    c.recover().await.unwrap();
+    let page = "/page";
+    let first = auth(c.quote("city-desk", page).unwrap(), "first");
+    let accepted = c.accept("city-desk", page, "paid", first.clone()).unwrap();
+    c.close_epoch().await.unwrap();
+    let next = auth(c.quote("city-desk", page).unwrap(), "next");
+    settlement.halted.store(true, Ordering::Relaxed);
+    assert_eq!(c.refresh_escrow_balance().await.unwrap(), 990);
+    assert_eq!(c.state()["escrow_halted"], true);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        c.accept("city-desk", page, "unpaid", next),
+        Err(Error::Conflict("escrow is halted"))
+    ));
+    assert_eq!(
+        c.accept("city-desk", page, "paid", first)
+            .unwrap()
+            .receipt_b64,
+        accepted.receipt_b64
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(c.state()["stats"]["epochCrawls"], 0);
+    assert_eq!(c.claim(1, Some("city-desk")).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1198,6 +1237,13 @@ async fn anvil_publish_and_claim() {
         .await
         .unwrap();
     assert_eq!(claim.status(), StatusCode::OK);
+    assert!(control("/api/simulate")
+        .json(&json!({"requests":5}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
     let halt = format!(
         "{:064x}{}{:064x}{:064x}",
         2,
@@ -1214,13 +1260,7 @@ async fn anvil_publish_and_claim() {
         &halt,
     )
     .await;
-    assert!(control("/api/simulate")
-        .json(&json!({"requests":5}))
-        .send()
-        .await
-        .unwrap()
-        .status()
-        .is_success());
+    assert!(settlement.escrow_halted().await.unwrap());
     let blocked = control("/api/epochs/close").send().await.unwrap();
     assert_eq!(blocked.status(), StatusCode::BAD_GATEWAY);
     assert!(blocked.text().await.unwrap().contains("reverted"));

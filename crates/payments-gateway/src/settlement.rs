@@ -71,6 +71,9 @@ pub trait SettlementAdapter: Send + Sync {
     async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>>;
     async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>>;
     async fn escrow_balance(&self) -> Result<u64>;
+    async fn escrow_halted(&self) -> Result<bool> {
+        Ok(false)
+    }
     fn network_info(&self) -> &NetworkInfo;
     fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
         Ok(())
@@ -268,6 +271,15 @@ impl EvmMerkleSettlement {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        self.rpc_with_legacy_fallback(method, params, false).await
+    }
+
+    async fn rpc_with_legacy_fallback(
+        &self,
+        method: &str,
+        params: Value,
+        allow_empty_revert: bool,
+    ) -> Result<Value> {
         let response = self
             .client
             .post(&self.rpc_url)
@@ -289,7 +301,11 @@ impl EvmMerkleSettlement {
                 .and_then(Value::as_i64)
                 .unwrap_or_default();
             let detail = error.get("message").and_then(Value::as_str).unwrap_or("");
-            let reason = if detail.to_ascii_lowercase().contains("revert") {
+            let reverted = detail.to_ascii_lowercase().contains("revert");
+            if allow_empty_revert && reverted && error.get("data").is_none_or(|data| data == "0x") {
+                return Ok(json!("0x"));
+            }
+            let reason = if reverted {
                 "execution reverted"
             } else {
                 "RPC rejected call"
@@ -513,6 +529,22 @@ impl SettlementAdapter for EvmMerkleSettlement {
         quantity(&self.call(calldata("unallocatedEscrow()", &[])).await?)?
             .try_into()
             .map_err(|_| Error::Invalid("escrow exceeds u64 tinybars"))
+    }
+
+    async fn escrow_halted(&self) -> Result<bool> {
+        let result = self.rpc_with_legacy_fallback(
+            "eth_call",
+            json!([{"to":display_hex(&self.info.escrow),"data":display_hex(&calldata("halted()", &[]))}, "latest"]),
+            true,
+        ).await?;
+        if result == "0x" {
+            return Ok(false);
+        }
+        match hash(&result)? {
+            value if value == word(0) => Ok(false),
+            value if value == word(1) => Ok(true),
+            _ => Err(Error::Settlement("invalid halted() response".into())),
+        }
     }
 
     fn network_info(&self) -> &NetworkInfo {

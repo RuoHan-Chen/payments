@@ -62,6 +62,7 @@ pub struct Coordinator {
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
+    escrow_halted: bool,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
     audit_attempt: Option<AuditAttempt>,
@@ -122,6 +123,7 @@ impl Coordinator {
             namespace: Namespace::new(namespace),
             settlement,
             cached_unallocated_escrow: None,
+            escrow_halted: false,
             open_epoch_accrued: 0,
             audit,
             audit_attempt: None,
@@ -275,6 +277,9 @@ impl Coordinator {
                     "idempotency key was already used for a different request",
                 ))
             };
+        }
+        if self.escrow_halted {
+            return Err(Error::Conflict("escrow is halted"));
         }
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
@@ -607,7 +612,10 @@ impl Coordinator {
                         matches_published(&manifest, &close)?;
                         close.tx_hash
                     }
-                    None => return Err(error.into()),
+                    None => {
+                        let _ = self.refresh_escrow_balance().await;
+                        return Err(error.into());
+                    }
                 },
             }
         };
@@ -937,7 +945,13 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        let balance = self.settlement.escrow_balance().await;
+        let balance = match self.settlement.escrow_halted().await {
+            Ok(halted) => {
+                self.escrow_halted |= halted;
+                self.settlement.escrow_balance().await
+            }
+            Err(error) => Err(error),
+        };
         self.cached_unallocated_escrow = balance.as_ref().ok().copied();
         balance
     }
@@ -980,6 +994,7 @@ impl Coordinator {
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
+        "escrow_halted":self.escrow_halted,
         "verifier_mode":if self.committee.is_some() {"committee-2-of-3"} else {"operator"},
         "committee_validators":self.committee.as_ref().map(ValidatorCommittee::addresses).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
