@@ -19,6 +19,8 @@ pub struct NetworkInfo {
     pub chain_id: u64,
     pub escrow: Address,
     pub rpc_value_multiplier: u64,
+    pub asset: String,
+    pub token: Option<Address>,
 }
 
 impl NetworkInfo {
@@ -27,7 +29,36 @@ impl NetworkInfo {
             chain_id,
             escrow,
             rpc_value_multiplier: if chain_id == 296 { 10_000_000_000 } else { 1 },
+            asset: "0.0.0".into(),
+            token: None,
         }
+    }
+
+    pub fn with_token(mut self, asset: String, token: Address) -> Result<Self> {
+        let matches_id = || {
+            let mut parts = asset.split('.');
+            let shard: u32 = parts.next()?.parse().ok()?;
+            let realm: u64 = parts.next()?.parse().ok()?;
+            let number: u64 = parts.next()?.parse().ok()?;
+            (number != 0 && parts.next().is_none()).then(|| {
+                [
+                    &shard.to_be_bytes()[..],
+                    &realm.to_be_bytes(),
+                    &number.to_be_bytes(),
+                ]
+                .concat()
+                    == token
+            })
+        };
+        if token == [0; 20]
+            || !(parse_hex::<20>(&asset).ok() == Some(token) || matches_id() == Some(true))
+        {
+            return Err(Error::Invalid("asset does not match token address"));
+        }
+        self.asset = asset;
+        self.token = Some(token);
+        self.rpc_value_multiplier = 1;
+        Ok(self)
     }
 
     pub fn rpc_value(&self, tinybars: u64) -> u128 {
@@ -270,23 +301,49 @@ impl EvmMerkleSettlement {
         {
             return Err(Error::Invalid("escrow has no deployed bytecode"));
         }
+        let configured = adapter.rpc_with_legacy_fallback(
+            "eth_call",
+            json!([{"to":display_hex(&adapter.info.escrow),"data":display_hex(&calldata("token()", &[]))}, "latest"]),
+            adapter.info.token.is_none(),
+        ).await?;
+        if let Some(token) = adapter.info.token {
+            if parse_hex::<32>(configured.as_str().unwrap_or_default())? != address_word(token) {
+                return Err(Error::Conflict("escrow token does not match configuration"));
+            }
+        } else if configured != "0x" {
+            return Err(Error::Conflict("token escrow requires asset configuration"));
+        }
         Ok(adapter)
     }
 
-    pub async fn deposit(&self, tinybars: u64) -> Result<String> {
-        if tinybars == 0 {
+    pub async fn deposit(&self, amount: u64) -> Result<String> {
+        if amount == 0 {
             return Err(Error::Invalid("zero deposit"));
         }
-        self.send(calldata("deposit()", &[]), self.info.rpc_value(tinybars))
-            .await
+        if self.info.token.is_some() {
+            self.send(calldata("deposit(uint256)", &[word(amount)]), 0)
+                .await
+        } else {
+            self.send(calldata("deposit()", &[]), self.info.rpc_value(amount))
+                .await
+        }
     }
 
-    pub async fn deposit_for(&self, payer: Address, tinybars: u64) -> Result<String> {
-        self.send(
-            calldata("depositFor(address)", &[address_word(payer)]),
-            self.info.rpc_value(tinybars),
-        )
-        .await
+    pub async fn deposit_for(&self, payer: Address, amount: u64) -> Result<String> {
+        let payer = address_word(payer);
+        if self.info.token.is_some() {
+            self.send(
+                calldata("depositFor(address,uint256)", &[payer, word(amount)]),
+                0,
+            )
+            .await
+        } else {
+            self.send(
+                calldata("depositFor(address)", &[payer]),
+                self.info.rpc_value(amount),
+            )
+            .await
+        }
     }
 
     pub fn sender(&self) -> Address {
@@ -323,6 +380,17 @@ impl EvmMerkleSettlement {
     }
 
     pub async fn account_balance(&self, account: Address) -> Result<u64> {
+        if let Some(token) = self.info.token {
+            let data = calldata("balanceOf(address)", &[address_word(account)]);
+            return self
+                .quantity(
+                    "eth_call",
+                    json!([{"to": display_hex(&token), "data":display_hex(&data)}, "latest"]),
+                )
+                .await?
+                .try_into()
+                .map_err(|_| Error::Invalid("token balance exceeds u64 base units"));
+        }
         self.info.tinybars(
             self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
                 .await?,

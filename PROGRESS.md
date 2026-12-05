@@ -134,6 +134,14 @@ Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. Af
 - Limits: the demo runs separate processes on one host, with a single local DA store and a manually pinned registry. It is not replicated DA or trustless verification. Testnet deployment remains deferred until the Testnet operator and demo accounts have adequate fee funding; the existing Testnet gateway was not changed.
 - Next: provision independent Testnet validators and replicated DA before switching the gateway. Finish pending legacy closes in their existing mode before enabling remote validators; they have no DA hash to attest to.
 
+### Milestone 6 — token escrow, paid proxy, and client SDK
+
+- Forked the per-payer settlement logic into `BajillionTokenEscrow`, leaving native HBAR escrow unchanged. Gateway token mode verifies the escrow's token at startup, binds the asset into journal and clearing context, quotes raw base units, and publishes base-unit HCS amounts.
+- Added publisher-to-origin reverse proxy mappings. Admission and journal writes precede delivery; per-publisher proxy/mock badges report routing mode. The proxy does not forward credentials, follow redirects, or treat upstream delivery as settlement.
+- Added the zero-dependency Node SDK for the 402 retry and canonical DA hash verification, including precision-preserving u64 parsing.
+- Local verification: `forge test -vv` in `contracts/` (24 passed); `cargo test -p payments-gateway` (6 unit and 18 integration tests passed, with a paid upstream and token deposit → close → claim on Anvil); `node --test scripts/*.test.mjs` (6 passed); `node --test sdk/x402-hedera-bajillion/test/*.test.mjs` (3 passed). The dashboard was syntax-checked, not visually verified.
+- Live Testnet rollout was not performed. The existing gateway and journal were left in place. Next: use an authorized release workflow to deploy the native escrow and committee verifier, start a fresh journal, and verify the HCS anchor, remote quorum, close and publisher claim before switching port 3000. Token interoperability with real HTS USDC remains unverified.
+
 ## Current Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.

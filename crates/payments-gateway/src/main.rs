@@ -40,6 +40,16 @@ async fn main() -> Result<()> {
     }
 
     let evm = env::var("BAJILLION_ESCROW").ok();
+    let asset = env::var("BAJILLION_ASSET").unwrap_or_else(|_| "0.0.0".into());
+    let token = env::var("BAJILLION_TOKEN_ADDRESS")
+        .ok()
+        .map(|value| parse_hex(&value))
+        .transpose()?;
+    if (asset == "0.0.0") == token.is_some() || (token.is_some() && evm.is_none()) {
+        return Err(Error::Invalid(
+            "token mode requires an asset, token address and deployed escrow",
+        ));
+    }
     let (settlement, payees): (Arc<dyn SettlementAdapter>, Vec<Address>) = if let Some(escrow) = evm
     {
         let chain_id = env::var("BAJILLION_CHAIN_ID")
@@ -48,7 +58,10 @@ async fn main() -> Result<()> {
             .map_err(|_| Error::Invalid("invalid BAJILLION_CHAIN_ID"))?;
         let rpc = env::var("BAJILLION_RPC_URL")
             .unwrap_or_else(|_| "https://testnet.hashio.io/api".into());
-        let info = NetworkInfo::new(chain_id, parse_hex(&escrow)?);
+        let mut info = NetworkInfo::new(chain_id, parse_hex(&escrow)?);
+        if let Some(token) = token {
+            info = info.with_token(asset, token)?;
+        }
         let key = parse_hex(&required("BAJILLION_EVM_KEY")?)?;
         let payees = required("BAJILLION_PAYOUTS")?
             .split(',')
@@ -225,8 +238,17 @@ async fn main() -> Result<()> {
     coordinator.recover().await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?
+    let upstreams = env::var("BAJILLION_UPSTREAMS")
+        .ok()
+        .map(|mapping| {
+            payments_gateway::proxy::Upstreams::configured(&mapping, coordinator.registry())
+        })
+        .transpose()?;
+    let mut app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?
         .with_withdrawal_signers(withdrawal_signers);
+    if let Some(upstreams) = upstreams {
+        app = app.with_upstreams(upstreams);
+    }
     eprintln!("Bajillion gateway listening at {origin}");
     tokio::select! {
         result = axum::serve(listener, router(app.clone())) => result?,
