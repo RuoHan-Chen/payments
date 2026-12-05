@@ -246,6 +246,20 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
     let mut state = coordinator.state();
     state["escrow_balance_tinybars"] = json!(balance);
     state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
+    let halted = state["escrow_halted"] == true;
+    if !halted
+        && state["agents"].as_array().is_some_and(|agents| {
+            agents.iter().any(|a| {
+                a["payerEscrow"]["forcedAt"]
+                    .as_u64()
+                    .is_some_and(|at| at != 0)
+            })
+        })
+    {
+        if let Some(signer) = app.withdrawal_signers.values().next() {
+            state["forced_exit_cutoff"] = json!(signer.forced_exit_cutoff().await.ok().flatten());
+        }
+    }
     Json(state)
 }
 

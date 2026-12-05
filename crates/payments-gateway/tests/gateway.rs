@@ -1567,6 +1567,19 @@ async fn anvil_publish_and_claim() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    let payer_state = || client.get(format!("{origin}/api/state")).send();
+    let before: Value = payer_state()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let requested = before["agents"][0]["payerEscrow"]["forcedAt"]
+        .as_u64()
+        .unwrap();
+    assert!(before["forced_exit_cutoff"].as_u64().unwrap() < requested);
     assert_eq!(
         withdrawal(json!({"action":"execute_forced"}))
             .await
@@ -1594,6 +1607,15 @@ async fn anvil_publish_and_claim() {
         .contains("forced withdrawal pending"));
     rpc(&client, &url, "evm_increaseTime", json!([60])).await;
     rpc(&client, &url, "evm_mine", json!([])).await;
+    let after: Value = payer_state()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(after["forced_exit_cutoff"].as_u64().unwrap() >= requested);
     withdrawal(json!({"action":"execute_forced"}))
         .await
         .unwrap()

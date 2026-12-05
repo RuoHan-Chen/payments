@@ -86,6 +86,7 @@ function options(id, entries){const select=$(id), prev=select.value;if(select.op
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
 function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.append(el('strong',fmt(c.amountTinybars)+' tb'),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
+function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff}
 function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
 $('payer-note').textContent=s.escrow_halted?'Escrow halted: immediate forced exits and existing claims are available.':s.withdrawal_demo_enabled?'Demo controls use locally configured payer keys. Forced exits are subject to the on-chain delay.':'Withdrawal buttons require configured demo payer keys.';
 for(const a of s.agents){const row=b.insertRow(), payer=row.insertCell(), e=a.payerEscrow;
@@ -98,7 +99,7 @@ if(s.withdrawal_demo_enabled&&e){const submit=(action,extra={})=>run('/api/payer
 actions.append(button('Request Soft',()=>{const amount=Number(prompt('Amount in tinybars'));if(Number.isSafeInteger(amount)&&amount>0)submit('soft',{amount})},s.escrow_halted||!e.balance||!!e.softAmount||!!e.forcedAt),
 button('Claim Withdrawal',()=>submit('claim'),!e.claimable),
 button('Request Forced',()=>submit('request_forced'),s.escrow_halted||!e.balance||!!e.forcedAt),
-button('Execute Forced',()=>submit('execute_forced'),!e.balance||(!s.escrow_halted&&!e.forcedAt)));
+button('Execute Forced',()=>submit('execute_forced'),!canExecuteForced(s,e)));
 }}
 $('payer-balances').replaceChildren(t)}
 function renderHistory(s){const dst=$('history'), epochs=[...s.history].reverse();if(!epochs.length)return;
