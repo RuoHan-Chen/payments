@@ -1,6 +1,7 @@
 use commonware_codec::{Copying, Decode, Encode};
 use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
 use payments_client::{Map, Namespace, SignedRequest};
+use payments_commonware::approval::SenderState;
 use payments_gateway::{
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
@@ -83,7 +84,8 @@ fn coordinator(path: &Path, settlement: Arc<dyn SettlementAdapter>) -> Coordinat
     .unwrap()
 }
 
-async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
+async fn serve(mut c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
+    c.recover().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let app = App::new(
@@ -102,13 +104,21 @@ async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 fn auth(accepted: x402::Requirements, id: &str) -> Authorization {
+    auth_after(accepted, id, None)
+}
+
+fn auth_after(
+    accepted: x402::Requirements,
+    id: &str,
+    latest: Option<(&SenderState, &Map)>,
+) -> Authorization {
     let payee = key(&registry().publishers[&accepted.extra.publisher_id].public_key).unwrap();
     let batch = Map::new([(payee, accepted.amount.parse().unwrap())]).unwrap();
     let request = SignedRequest::states::<Sha256>(
         accepted.extra.epoch,
         agent().public_key(),
         batch,
-        None,
+        latest,
         &Map::empty().root::<Sha256>(),
     )
     .unwrap()
@@ -261,6 +271,56 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
 }
 
 #[tokio::test]
+async fn admission_cannot_exceed_cached_escrow_capacity() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.jsonl");
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        10,
+    ));
+    let mut c = coordinator(&path, mock.clone());
+    let quote = c.quote("city-desk", "/page").unwrap();
+    let first = auth(quote, "first");
+    assert_eq!(
+        c.accept("city-desk", "/page", "<p>paid</p>", first.clone())
+            .unwrap_err()
+            .to_string(),
+        "conflict: escrow capacity unavailable; refresh and retry"
+    );
+    c.recover().await.unwrap();
+    let accepted = c
+        .accept("city-desk", "/page", "<p>paid</p>", first.clone())
+        .unwrap();
+    let bytes = x402::unbase64(&accepted.receipt_b64, 2_048).unwrap();
+    let receipt = PaymentReceipt::decode_cfg(Copying(&bytes), &()).unwrap();
+    let latest = Map::new([(receipt.receiver, receipt.amount)]).unwrap();
+    let quote = c.quote("field-notes", "/page").unwrap();
+    let overflow = auth_after(quote, "overflow", Some((&receipt.state, &latest)));
+    let before = c.state();
+    let journal_before = std::fs::read(&path).unwrap();
+    assert_eq!(before["stats"]["epochAccruedTinybars"], "10");
+    assert_eq!(before["agents"][0]["remainingTinybars"], "9990");
+    assert_eq!(
+        c.accept("field-notes", "/page", "<p>paid</p>", overflow)
+            .unwrap_err()
+            .to_string(),
+        "conflict: insufficient unallocated escrow"
+    );
+    assert_eq!(c.state(), before);
+    assert_eq!(std::fs::read(&path).unwrap(), journal_before);
+    assert_eq!(
+        c.accept("city-desk", "/page", "<p>paid</p>", first)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+    let (manifest, _) = c.close_epoch().await.unwrap().unwrap();
+    assert_eq!(manifest.total_payout, 10);
+    assert_eq!(mock.escrow_balance().await.unwrap(), 0);
+    assert_eq!(c.state()["stats"]["epochAccruedTinybars"], "0");
+}
+
+#[tokio::test]
 async fn restarted_operator_closes_like_the_original() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("first.jsonl");
@@ -270,6 +330,7 @@ async fn restarted_operator_closes_like_the_original() {
         &path,
         Arc::new(MockSettlementAdapter::new(info.clone(), 1_000)),
     );
+    original.recover().await.unwrap();
     assert!(original.close_epoch().await.unwrap().is_none());
     let quote = original.quote("city-desk", "/page").unwrap();
     original
@@ -326,6 +387,7 @@ async fn restarted_mock_restores_committed_epochs_and_claims() {
     let info = NetworkInfo::new(31337, [1; 20]);
     let fresh_mock = || Arc::new(MockSettlementAdapter::new(info.clone(), 1_000));
     let mut original = coordinator(&path, fresh_mock());
+    original.recover().await.unwrap();
     let quote = original.quote("city-desk", "/page").unwrap();
     original
         .accept("city-desk", "/page", "<p>paid</p>", auth(quote, "a"))

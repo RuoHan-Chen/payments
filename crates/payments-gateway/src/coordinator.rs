@@ -47,6 +47,8 @@ pub struct Coordinator {
     operator: PrivateKey,
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
+    cached_unallocated_escrow: Option<u64>,
+    open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
     epoch: u64,
     phase: Phase,
@@ -100,6 +102,8 @@ impl Coordinator {
             operator,
             namespace: Namespace::new(namespace),
             settlement,
+            cached_unallocated_escrow: None,
+            open_epoch_accrued: 0,
             audit,
             epoch: FIRST_EPOCH,
             phase: Phase::Open,
@@ -250,6 +254,14 @@ impl Coordinator {
             .get(publisher)
             .map(|p| (p, p.price_tinybars))
             .ok_or(Error::NotFound("publisher"))?;
+        let cap = self.cached_unallocated_escrow.ok_or(Error::Conflict(
+            "escrow capacity unavailable; refresh and retry",
+        ))?;
+        let accrued = self
+            .open_epoch_accrued
+            .checked_add(u128::from(amount))
+            .filter(|&total| total <= u128::from(cap))
+            .ok_or(Error::Conflict("insufficient unallocated escrow"))?;
         let approved = self.approve(&payload.agent_id, publisher, amount, &payload.request_b64)?;
         let receipt = Receipt::issue::<Sha256>(
             &approved.state,
@@ -297,7 +309,7 @@ impl Coordinator {
         self.journal.append(&Event::Accepted(record.clone()))?;
         self.approval_latency += approval_start.elapsed();
         self.measured_approvals += 1;
-        self.record(record.clone(), approved);
+        self.record(record.clone(), approved, accrued);
         Ok(record)
     }
 
@@ -345,7 +357,8 @@ impl Coordinator {
         )
     }
 
-    fn record(&mut self, record: Accepted, approved: Approved) {
+    fn record(&mut self, record: Accepted, approved: Approved, accrued: u128) {
+        self.open_epoch_accrued = accrued;
         if let (Some(quote), Ok(response)) = (
             self.quotes.get(&record.quote_id),
             x402::decode::<PaymentResponse>(&record.payment_response),
@@ -485,6 +498,7 @@ impl Coordinator {
         }
         if matches!(self.phase, Phase::Open) {
             if self.senders.is_empty() {
+                let _ = self.refresh_escrow_balance().await;
                 return Ok(None);
             }
             self.freeze()?;
@@ -531,6 +545,7 @@ impl Coordinator {
         })?;
         self.commit(hash.clone())?;
         self.open_next()?;
+        let _ = self.refresh_escrow_balance().await;
         Ok(Some((manifest, hash)))
     }
 
@@ -573,6 +588,7 @@ impl Coordinator {
 
     fn reset(&mut self, epoch: u64) {
         self.epoch = epoch;
+        self.open_epoch_accrued = 0;
         self.phase = Phase::Open;
         self.senders.clear();
         self.matrix.clear();
@@ -602,13 +618,17 @@ impl Coordinator {
                     && !self.used_quotes.contains(&record.quote_id)
                     && self.quotes.contains_key(&record.quote_id) =>
             {
+                let accrued = self
+                    .open_epoch_accrued
+                    .checked_add(u128::from(record.amount))
+                    .ok_or(Error::Conflict("open epoch accrual overflow"))?;
                 let approved = self.approve(
                     &record.agent,
                     &record.publisher,
                     record.amount,
                     &record.request_b64,
                 )?;
-                self.record(record, approved);
+                self.record(record, approved, accrued);
             }
             Event::Frozen { epoch } if epoch == self.epoch && matches!(self.phase, Phase::Open) => {
                 self.phase = Phase::Frozen
@@ -666,6 +686,7 @@ impl Coordinator {
                 self.paid(epoch, publisher, hash)?;
             }
         }
+        self.refresh_escrow_balance().await?;
         Ok(())
     }
 
@@ -730,8 +751,10 @@ impl Coordinator {
         Ok(())
     }
 
-    pub async fn escrow_balance(&self) -> Result<u64> {
-        self.settlement.escrow_balance().await
+    pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
+        let balance = self.settlement.escrow_balance().await;
+        self.cached_unallocated_escrow = balance.as_ref().ok().copied();
+        balance
     }
 
     pub fn state(&self) -> Value {
@@ -765,7 +788,7 @@ impl Coordinator {
         },"stats":{"accepted":self.accepted.len(),"activePairs":self.matrix.len(),"closedEpochs":self.history.len(),
             "settledCrawls":self.settled_crawls,
             "epochCrawls":self.matrix.values().map(|(count, _)| count).sum::<u64>(),
-            "epochAccruedTinybars":self.matrix.values().map(|(_, amount)| u128::from(*amount)).sum::<u128>().to_string()},
+            "epochAccruedTinybars":self.open_epoch_accrued.to_string()},
         "avg_approval_ms":(self.measured_approvals > 0).then(|| self.approval_latency.as_secs_f64() * 1_000.0 / self.measured_approvals as f64),
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
