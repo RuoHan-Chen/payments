@@ -631,10 +631,12 @@ impl Coordinator {
     }
 
     fn committee_proof(&mut self, manifest: &Manifest) -> Result<Vec<u8>> {
-        if !self.committee_records.contains_key(&self.epoch) {
-            let Some(committee) = &self.committee else {
-                return Ok(vec![]);
-            };
+        if let Some(committee) = self.committee.as_ref().filter(|committee| {
+            !self
+                .committee_records
+                .get(&self.epoch)
+                .is_some_and(|attestation| committee.accepts_attestation(attestation))
+        }) {
             let signed = self.signed_close()?;
             let attestation =
                 committee.attest_close(self.settlement.network_info(), manifest, || {
@@ -646,7 +648,10 @@ impl Coordinator {
             })?;
             self.committee_records.insert(self.epoch, attestation);
         }
-        let proof = &self.committee_records[&self.epoch].verifier_proof_hex;
+        let Some(attestation) = self.committee_records.get(&self.epoch) else {
+            return Ok(vec![]);
+        };
+        let proof = &attestation.verifier_proof_hex;
         hex::decode(proof.trim_start_matches("0x"))
             .map_err(|_| Error::Conflict("invalid journaled committee proof"))
     }
@@ -813,8 +818,7 @@ impl Coordinator {
             }
             Event::CommitteeAttested { epoch, attestation }
                 if epoch == self.epoch
-                    && matches!(self.phase, Phase::Validated | Phase::Submitted)
-                    && !self.committee_records.contains_key(&epoch) =>
+                    && matches!(self.phase, Phase::Validated | Phase::Submitted) =>
             {
                 self.committee_records.insert(epoch, attestation);
             }

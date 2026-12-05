@@ -46,6 +46,14 @@ impl ValidatorCommittee {
         self.addresses.map(|address| display_hex(&address))
     }
 
+    pub(crate) fn accepts_attestation(&self, attestation: &CommitteeAttestation) -> bool {
+        let addresses = self.addresses();
+        let signers: BTreeSet<_> = attestation.signers.iter().collect();
+        signers.len() >= THRESHOLD
+            && signers.len() == attestation.signers.len()
+            && signers.into_iter().all(|signer| addresses.contains(signer))
+    }
+
     pub fn attest_close(
         &self,
         network: &NetworkInfo,

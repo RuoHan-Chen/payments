@@ -654,6 +654,7 @@ struct ControlledBalance {
     mock: MockSettlementAdapter,
     mode: Mutex<BalanceRead>,
     halted: AtomicBool,
+    close_unavailable: AtomicBool,
 }
 
 impl ControlledBalance {
@@ -662,6 +663,7 @@ impl ControlledBalance {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
             mode: Mutex::new(BalanceRead::Available),
             halted: AtomicBool::new(false),
+            close_unavailable: AtomicBool::new(false),
         }
     }
 }
@@ -669,6 +671,9 @@ impl ControlledBalance {
 #[async_trait]
 impl SettlementAdapter for ControlledBalance {
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        if self.close_unavailable.load(Ordering::Relaxed) {
+            return Err(Error::Settlement("close unavailable".into()));
+        }
         self.mock.publish_close(manifest, verifier_proof).await
     }
 
@@ -737,6 +742,85 @@ async fn halted_escrow_rejects_new_admissions_but_preserves_replays_and_claims()
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(c.state()["stats"]["epochCrawls"], 0);
     assert_eq!(c.claim(1, Some("city-desk")).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn pending_close_rotates_committee_proof_without_republishing_audit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rotation.jsonl");
+    let settlement = Arc::new(ControlledBalance::new());
+    let sink = Arc::new(RecordingAudit::default());
+    let open = |third| {
+        audited_coordinator(&path, settlement.clone(), sink.clone())
+            .with_committee(ValidatorCommittee::new([[31; 32], [32; 32], [third; 32]]).unwrap())
+    };
+    let mut c = open(33);
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    c.accept("city-desk", "/page", "paid", auth(quote, "first"))
+        .unwrap();
+    settlement.close_unavailable.store(true, Ordering::Relaxed);
+    assert!(c
+        .close_epoch()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("close unavailable"));
+    assert_eq!(c.state()["phase"], "SUBMITTED");
+    drop(c);
+
+    let mut rotated = open(34);
+    assert!(rotated
+        .recover()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("close unavailable"));
+    drop(rotated);
+    let events: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let proofs: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "COMMITTEE_ATTESTED")
+        .map(|event| &event["attestation"])
+        .collect();
+    assert_eq!(proofs.len(), 2);
+    assert_ne!(
+        proofs[0]["verifier_proof_hex"],
+        proofs[1]["verifier_proof_hex"]
+    );
+    let manifest = &events
+        .iter()
+        .find(|event| event["event"] == "VALIDATED")
+        .unwrap()["manifest"];
+
+    settlement.close_unavailable.store(false, Ordering::Relaxed);
+    let mut recovered = open(34);
+    recovered.recover().await.unwrap();
+    let state = recovered.state();
+    let epoch = &state["history"][0];
+    assert_eq!(epoch["committee"], *proofs[1]);
+    assert_eq!(epoch["committee"]["signers"], state["committee_validators"]);
+    let published = settlement.query_epoch_root(1).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(published.claim_root).unwrap(),
+        manifest["claimRoot"]
+    );
+    assert_eq!(
+        serde_json::to_value(published.matrix_root).unwrap(),
+        manifest["matrixRoot"]
+    );
+    assert_eq!(sink.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .matches("\"event\":\"COMMITTEE_ATTESTED\"")
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
