@@ -18,6 +18,9 @@ __pycache__/
 /target/
 **/target/
 
+# Foundry broadcast artifacts
+/contracts/broadcast/
+
 # Benchmark scratch data and large profiles
 /tmp/
 /bench-data/
@@ -29,4 +32,3 @@ __pycache__/
 *.db
 *.db-*
 *.log
-
