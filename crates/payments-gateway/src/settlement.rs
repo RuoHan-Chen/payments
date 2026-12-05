@@ -702,9 +702,7 @@ impl SettlementAdapter for EvmMerkleSettlement {
     }
 
     async fn escrow_balance(&self) -> Result<u64> {
-        quantity(&self.call(calldata("unallocatedEscrow()", &[])).await?)?
-            .try_into()
-            .map_err(|_| Error::Invalid("escrow exceeds u64 tinybars"))
+        saturated_balance(&self.call(calldata("unallocatedEscrow()", &[])).await?)
     }
 
     async fn escrow_halted(&self) -> Result<bool> {
@@ -737,10 +735,10 @@ impl SettlementAdapter for EvmMerkleSettlement {
                 .map_err(|_| Error::Invalid("payer escrow quantity exceeds u64"))
         };
         Ok(Some(PayerEscrow {
-            balance: amount(&balance)?,
+            balance: saturated_balance(&balance)?,
             soft_amount: amount(&json!(display_hex(&soft[..32])))?,
             forced_at: amount(&forced)?,
-            claimable: amount(&claimable)?,
+            claimable: saturated_balance(&claimable)?,
         }))
     }
 
@@ -791,6 +789,27 @@ fn quantity(value: &Value) -> Result<u128> {
         .and_then(|s| u128::from_str_radix(s, 16).ok())
         .ok_or_else(|| Error::Settlement("invalid RPC quantity".into()))
 }
+
+fn saturated_balance(value: &Value) -> Result<u64> {
+    let raw = value
+        .as_str()
+        .and_then(|s| s.strip_prefix("0x"))
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| Error::Settlement("invalid RPC balance".into()))?;
+    let significant = raw.trim_start_matches('0');
+    if significant.len() > 16 {
+        return Ok(u64::MAX);
+    }
+    u64::from_str_radix(
+        if significant.is_empty() {
+            "0"
+        } else {
+            significant
+        },
+        16,
+    )
+    .map_err(|_| Error::Settlement("invalid RPC balance".into()))
+}
 pub(crate) fn word(value: u64) -> Hash {
     wide(u128::from(value))
 }
@@ -813,6 +832,34 @@ fn calldata(signature: &str, words: &[Hash]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamps_escrow_balances_to_admission_capacity() {
+        assert_eq!(saturated_balance(&json!("0x0000")).unwrap(), 0);
+        assert_eq!(
+            saturated_balance(&json!("0x8000000000000000")).unwrap(),
+            1 << 63
+        );
+        assert_eq!(
+            saturated_balance(&json!(format!("0x{:064x}", 19_000_000_000_000_000_000u128)))
+                .unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!("0xffffffffffffffff")).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!("0x10000000000000000")).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!(format!("0x{}", "f".repeat(64)))).unwrap(),
+            u64::MAX
+        );
+        assert!(saturated_balance(&json!("0x1000000000000000g")).is_err());
+        assert!(saturated_balance(&json!(format!("0x{}", "f".repeat(65)))).is_err());
+    }
 
     #[test]
     fn converts_hedera_weibars_only_at_rpc_boundary() {
