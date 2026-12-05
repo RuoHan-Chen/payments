@@ -321,7 +321,7 @@ async fn crawl(
         .path_and_query()
         .ok_or(Error::Invalid("missing crawl path"))?
         .as_str();
-    let mut coordinator = app.coordinator.lock().await;
+    let coordinator = app.coordinator.lock().await;
     let publisher_info = coordinator
         .registry()
         .publishers

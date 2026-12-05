@@ -1130,7 +1130,7 @@ async fn interrupted_refresh_only_discards_capacity_after_epoch_transition() {
 }
 
 #[tokio::test]
-async fn unpaid_quote_spam_evicts_the_oldest_without_growing_the_journal() {
+async fn unpaid_quote_spam_does_not_evict_quotes_or_grow_the_journal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.jsonl");
     let settlement = || {
@@ -1143,16 +1143,14 @@ async fn unpaid_quote_spam_evicts_the_oldest_without_growing_the_journal() {
     c.recover().await.unwrap();
     let before = std::fs::read(&path).unwrap();
     let oldest = c.quote("city-desk", "/page").unwrap();
-    for _ in 0..2047 {
+    for _ in 0..4096 {
         c.quote("city-desk", "/page").unwrap();
     }
-    let newest = c.quote("city-desk", "/page").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(matches!(
-        c.accept("city-desk", "/page", "", auth(oldest, "evicted")),
-        Err(Error::Invalid("unknown quote"))
-    ));
-    let retry = auth(newest, "newest");
+    drop(c);
+    let mut c = coordinator(&path, settlement());
+    c.recover().await.unwrap();
+    let retry = auth(oldest, "first");
     let mut accepted = c.accept("city-desk", "/page", "", retry.clone()).unwrap();
     drop(c);
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -1180,6 +1178,52 @@ async fn unpaid_quote_spam_evicts_the_oldest_without_growing_the_journal() {
         accepted.payment_response
     );
     assert_eq!(restarted.state()["recent_crawls"][0]["path"], "/page");
+}
+
+#[tokio::test]
+async fn stateless_quote_rejects_a_tampered_token_terms_or_path() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), settlement);
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page?example=original").unwrap();
+    let mut changed = quote.clone();
+    let last = changed.extra.quote_id.pop().unwrap();
+    changed
+        .extra
+        .quote_id
+        .push(if last == '0' { '1' } else { '0' });
+    let mut more_time = quote.clone();
+    more_time.extra.expires_at += 1;
+    for (page, terms) in [
+        ("/page?example=original", changed),
+        ("/page?example=original", more_time),
+        ("/page?example=changed", quote.clone()),
+    ] {
+        assert!(matches!(
+            c.accept("city-desk", page, "", auth(terms, "same-idempotency-key")),
+            Err(Error::Invalid("invalid quote token"))
+        ));
+    }
+    c.accept(
+        "city-desk",
+        "/page?example=original",
+        "",
+        auth(quote.clone(), "same-idempotency-key"),
+    )
+    .unwrap();
+    assert!(matches!(
+        c.accept(
+            "city-desk",
+            "/page?example=original",
+            "",
+            auth(quote, "different-key")
+        ),
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[tokio::test]

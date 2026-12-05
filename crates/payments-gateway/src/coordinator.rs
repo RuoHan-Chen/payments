@@ -38,7 +38,6 @@ use std::{
 
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
-const MAX_PENDING_QUOTES: usize = 2048;
 const STATE_REFRESH_TTL: Duration = Duration::from_secs(5);
 pub const DEFAULT_ENGINE_LANES: usize = 4;
 
@@ -120,6 +119,7 @@ pub struct Coordinator {
     namespace_bytes: Vec<u8>,
     config: Config,
     operator: PrivateKey,
+    quote_mac_key: Hash,
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
@@ -142,8 +142,7 @@ pub struct Coordinator {
     manifest: Option<Manifest>,
     history: CloseHistory,
     claims: Claims,
-    quotes: BTreeMap<String, Quote>,
-    quote_order: VecDeque<String>,
+    legacy_quotes: BTreeMap<String, Quote>,
     used_quotes: BTreeSet<String>,
     accepted: BTreeMap<String, Accepted>,
     last_paid_key: Option<String>,
@@ -239,6 +238,14 @@ impl Coordinator {
             }
         }
         let network = settlement.network_info();
+        let quote_mac_key = Hash256::new()
+            .chain_update(b"bajillion-quote-mac-v1")
+            .chain_update(operator.encode())
+            .chain_update(digest(namespace))
+            .chain_update(network.chain_id.to_be_bytes())
+            .chain_update(network.escrow)
+            .finalize()
+            .into();
         let config = Config {
             registry,
             operator: key_bytes(&operator.public_key()),
@@ -255,6 +262,7 @@ impl Coordinator {
             namespace_bytes: namespace.to_vec(),
             config,
             operator,
+            quote_mac_key,
             namespace: Namespace::new(namespace),
             settlement,
             cached_unallocated_escrow: None,
@@ -277,8 +285,7 @@ impl Coordinator {
             manifest: None,
             history: BTreeMap::new(),
             claims: BTreeMap::new(),
-            quotes: BTreeMap::new(),
-            quote_order: VecDeque::new(),
+            legacy_quotes: BTreeMap::new(),
             used_quotes: BTreeSet::new(),
             accepted: BTreeMap::new(),
             last_paid_key: None,
@@ -342,7 +349,7 @@ impl Coordinator {
             if matches!(this.phase, Phase::Open) {
                 this.replay_wal(wal_epochs.remove(&this.epoch), &recovery)?;
             }
-            this.quotes.clear();
+            this.legacy_quotes.clear();
             if !wal_epochs.is_empty() {
                 return Err(Error::Conflict(
                     "lane WAL contains records outside journal epochs",
@@ -386,7 +393,7 @@ impl Coordinator {
             let quote = record
                 .quote
                 .as_deref()
-                .or_else(|| self.quotes.get(&record.quote_id))
+                .or_else(|| self.legacy_quotes.get(&record.quote_id))
                 .ok_or(Error::Conflict("WAL quote missing"))?;
             if quote.accepted.extra.quote_id != record.quote_id
                 || quote.accepted.extra.epoch != self.epoch
@@ -630,7 +637,7 @@ impl Coordinator {
         (latest, previous)
     }
 
-    pub fn quote(&mut self, publisher: &str, page: &str) -> Result<Requirements> {
+    pub fn quote(&self, publisher: &str, page: &str) -> Result<Requirements> {
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
         }
@@ -639,9 +646,7 @@ impl Coordinator {
             .publishers
             .get(publisher)
             .ok_or(Error::NotFound("publisher"))?;
-        let quote_id = hex::encode(rand::random::<[u8; 16]>());
-        let issued = now();
-        let accepted = Requirements {
+        let mut accepted = Requirements {
             scheme: x402::SCHEME.into(),
             network: x402::NETWORK.into(),
             asset: self.settlement.network_info().asset.clone(),
@@ -650,24 +655,13 @@ impl Coordinator {
             max_timeout_seconds: QUOTE_LIFETIME,
             extra: QuoteDetails {
                 binding: x402::BINDING.into(),
-                quote_id: quote_id.clone(),
+                quote_id: String::new(),
                 epoch: self.epoch,
-                expires_at: issued + QUOTE_LIFETIME,
+                expires_at: now() + QUOTE_LIFETIME,
                 publisher_id: publisher.into(),
             },
         };
-        let quote = Quote {
-            accepted: accepted.clone(),
-            page: page.into(),
-        };
-        while self.quote_order.front().is_some_and(|id| {
-            self.quotes.len() >= MAX_PENDING_QUOTES
-                || self.quotes[id].accepted.extra.expires_at <= issued
-        }) {
-            self.quotes.remove(&self.quote_order.pop_front().unwrap());
-        }
-        self.quote_order.push_back(quote_id.clone());
-        self.quotes.insert(quote_id, quote);
+        x402::seal_quote(&self.quote_mac_key, page, &mut accepted)?;
         Ok(accepted)
     }
 
@@ -733,15 +727,8 @@ impl Coordinator {
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
         }
-        let quote = self
-            .quotes
-            .get(&payload.quote_id)
-            .ok_or(Error::Invalid("unknown quote"))?;
-        if auth.accepted != quote.accepted
-            || publisher != quote.accepted.extra.publisher_id
-            || page_path != quote.page
-            || self.epoch != quote.accepted.extra.epoch
-            || quote.accepted.extra.expires_at <= now()
+        if publisher != auth.accepted.extra.publisher_id
+            || self.epoch != auth.accepted.extra.epoch
             || self.used_quotes.contains(&payload.quote_id)
             || self
                 .pending
@@ -752,6 +739,13 @@ impl Coordinator {
                 "quote does not match the page or is expired or used",
             ));
         }
+        x402::verify_quote(
+            &self.quote_mac_key,
+            page_path,
+            &auth.accepted,
+            &payload.quote_id,
+            now(),
+        )?;
         let (publisher_info, amount) = self
             .registry()
             .publishers
@@ -802,7 +796,10 @@ impl Coordinator {
         let record = Accepted {
             key: payload.idempotency_key.clone(),
             quote_id: payload.quote_id.clone(),
-            quote: Some(Box::new(quote.clone())),
+            quote: Some(Box::new(Quote {
+                accepted: auth.accepted.clone(),
+                page: page_path.into(),
+            })),
             fingerprint,
             agent: payload.agent_id.clone(),
             publisher: publisher.into(),
@@ -909,10 +906,9 @@ impl Coordinator {
 
     fn record(&mut self, record: Accepted, approved: Arc<Approved>, accrued: u128) {
         self.open_epoch_accrued = accrued;
-        let pending_quote = self.quotes.remove(&record.quote_id);
-        self.quote_order.retain(|id| id != &record.quote_id);
+        let legacy_quote = self.legacy_quotes.remove(&record.quote_id);
         if let (Some(quote), Ok(response)) = (
-            record.quote.as_deref().or(pending_quote.as_ref()),
+            record.quote.as_deref().or(legacy_quote.as_ref()),
             x402::decode::<PaymentResponse>(&record.payment_response),
         ) {
             if self.recent_crawls.len() == 10 {
@@ -1418,8 +1414,7 @@ impl Coordinator {
         self.senders.clear();
         self.frozen_rows = None;
         self.matrix.clear();
-        self.quotes.clear();
-        self.quote_order.clear();
+        self.legacy_quotes.clear();
         self.used_quotes.clear();
     }
 
@@ -1437,14 +1432,14 @@ impl Coordinator {
                 if matches!(self.phase, Phase::Open)
                     && quote.accepted.extra.epoch == self.epoch =>
             {
-                self.quotes
+                self.legacy_quotes
                     .insert(quote.accepted.extra.quote_id.clone(), quote);
             }
             Event::Accepted(record)
                 if matches!(self.phase, Phase::Open)
                     && !self.accepted.contains_key(&record.key)
                     && !self.used_quotes.contains(&record.quote_id)
-                    && self.quotes.contains_key(&record.quote_id) =>
+                    && self.legacy_quotes.contains_key(&record.quote_id) =>
             {
                 let accrued = self
                     .open_epoch_accrued
