@@ -39,6 +39,7 @@ use std::{
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
 const MAX_PENDING_QUOTES: usize = 2048;
+const STATE_REFRESH_TTL: Duration = Duration::from_secs(5);
 pub const DEFAULT_ENGINE_LANES: usize = 4;
 
 pub(crate) enum Admission {
@@ -123,6 +124,9 @@ pub struct Coordinator {
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
     payer_escrow: BTreeMap<Address, PayerEscrow>,
+    escrow_revision: u64,
+    state_refreshed_at: Option<Instant>,
+    forced_exit_timing: Option<(u64, u64)>,
     escrow_halted: bool,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
@@ -255,6 +259,9 @@ impl Coordinator {
             settlement,
             cached_unallocated_escrow: None,
             payer_escrow: BTreeMap::new(),
+            escrow_revision: 0,
+            state_refreshed_at: None,
+            forced_exit_timing: None,
             escrow_halted: false,
             open_epoch_accrued: 0,
             audit,
@@ -1405,6 +1412,7 @@ impl Coordinator {
         self.open_epoch_accrued = 0;
         self.cached_unallocated_escrow = None;
         self.payer_escrow.clear();
+        self.invalidate_state_refresh();
         self.audit_attempt = None;
         self.phase = Phase::Open;
         self.senders.clear();
@@ -1622,6 +1630,7 @@ impl Coordinator {
                 self.paid(epoch, payout.publisher, hash.clone())?;
             }
             hashes.insert(hash);
+            let _ = self.refresh_escrow_balance().await;
         }
         Ok(hashes.into_iter().collect())
     }
@@ -1637,40 +1646,66 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        let balance = match self.settlement.escrow_halted().await {
-            Ok(halted) => {
-                self.escrow_halted |= halted;
-                self.read_escrow_snapshot().await
-            }
-            Err(error) => Err(error),
-        };
-        self.cached_unallocated_escrow = balance.as_ref().ok().copied();
-        if balance.is_err() {
-            self.payer_escrow.clear();
-        }
-        balance
+        self.invalidate_state_refresh();
+        let snapshot = self.escrow_reader().read().await;
+        self.apply_escrow_snapshot(snapshot)
     }
 
-    async fn read_escrow_snapshot(&mut self) -> Result<u64> {
-        let balance = self.settlement.escrow_balance().await?;
-        self.payer_escrow = self.read_payer_escrow(balance).await?;
-        Ok(balance)
+    fn invalidate_state_refresh(&mut self) {
+        self.escrow_revision = self.escrow_revision.wrapping_add(1);
+        self.state_refreshed_at = None;
+        self.forced_exit_timing = None;
+    }
+
+    fn escrow_reader(&self) -> EscrowReader {
+        EscrowReader {
+            revision: self.escrow_revision,
+            settlement: self.settlement.clone(),
+            payers: self
+                .registry()
+                .agents
+                .values()
+                .map(|a| a.payer_address)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn stale_state_reader(&self) -> Option<EscrowReader> {
+        if self
+            .state_refreshed_at
+            .is_some_and(|at| at.elapsed() < STATE_REFRESH_TTL)
+        {
+            return None;
+        }
+        Some(self.escrow_reader())
+    }
+
+    pub(crate) fn refresh_state(&mut self, snapshot: EscrowSnapshot, timing: Option<(u64, u64)>) {
+        if snapshot.revision == self.escrow_revision {
+            let _ = self.apply_escrow_snapshot(snapshot);
+            self.state_refreshed_at = Some(Instant::now());
+            self.forced_exit_timing = timing.filter(|_| !self.escrow_halted);
+        }
+    }
+
+    fn apply_escrow_snapshot(&mut self, snapshot: EscrowSnapshot) -> Result<u64> {
+        self.escrow_halted |= snapshot.halted;
+        match snapshot.balances {
+            Ok((balance, payers)) => {
+                self.cached_unallocated_escrow = Some(balance);
+                self.payer_escrow = payers;
+                Ok(balance)
+            }
+            Err(error) => {
+                self.cached_unallocated_escrow = None;
+                self.payer_escrow.clear();
+                Err(error)
+            }
+        }
     }
 
     async fn read_payer_escrow(&self, mock_balance: u64) -> Result<BTreeMap<Address, PayerEscrow>> {
-        let mut payers = BTreeMap::new();
-        for agent in self.registry().agents.values() {
-            let payer = agent.payer_address;
-            let funding = self.settlement.payer_escrow(payer).await?;
-            payers.insert(
-                payer,
-                funding.unwrap_or(PayerEscrow {
-                    balance: mock_balance,
-                    ..PayerEscrow::default()
-                }),
-            );
-        }
-        Ok(payers)
+        self.escrow_reader().read_payers(mock_balance).await
     }
 
     pub fn state(&self) -> Value {
@@ -1708,7 +1743,7 @@ impl Coordinator {
             .as_ref()
             .map(|engine| engine.stats())
             .unwrap_or_default();
-        json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
+        let mut state = json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
         "engine_lane_stats":lanes.iter().enumerate().map(|(lane, sequence)| json!({"lane":lane,"admitted":sequence,"wal_sequence":sequence})).collect::<Vec<_>>(),
         "phase":match self.phase {
             Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
@@ -1720,14 +1755,74 @@ impl Coordinator {
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
-        "asset":network.asset,
+        "asset":network.asset,"escrow_balance_tinybars":self.cached_unallocated_escrow.map(|amount| amount.to_string()),
         "escrow_halted":self.escrow_halted,
         "verifier_mode":if self.committee.is_some() || self.remote_committee.is_some() {"committee-2-of-3"} else {"operator"},
         "committee_mode":if self.remote_committee.is_some() {"remote"} else {"local"},
         "committee_validators":self.remote_committee.as_ref().map(RemoteCommittee::addresses)
             .or_else(|| self.committee.as_ref().map(ValidatorCommittee::addresses)).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
-        "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
+        "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}});
+        if let Some((chain_now, delay)) = self.forced_exit_timing {
+            state["forced_exit_chain_now"] = json!(chain_now);
+            state["forced_exit_delay"] = json!(delay);
+            state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
+        }
+        state
+    }
+}
+
+pub(crate) struct EscrowReader {
+    revision: u64,
+    settlement: Arc<dyn SettlementAdapter>,
+    payers: BTreeSet<Address>,
+}
+
+pub(crate) struct EscrowSnapshot {
+    revision: u64,
+    halted: bool,
+    balances: Result<(u64, BTreeMap<Address, PayerEscrow>)>,
+}
+
+impl EscrowSnapshot {
+    pub(crate) fn needs_forced_exit_timing(&self) -> bool {
+        !self.halted
+            && self
+                .balances
+                .as_ref()
+                .is_ok_and(|(_, payers)| payers.values().any(|payer| payer.forced_at != 0))
+    }
+}
+
+impl EscrowReader {
+    pub(crate) async fn read(&self) -> EscrowSnapshot {
+        let mut halted = false;
+        let balances = async {
+            halted = self.settlement.escrow_halted().await?;
+            let balance = self.settlement.escrow_balance().await?;
+            Ok((balance, self.read_payers(balance).await?))
+        }
+        .await;
+        EscrowSnapshot {
+            revision: self.revision,
+            halted,
+            balances,
+        }
+    }
+
+    async fn read_payers(&self, mock_balance: u64) -> Result<BTreeMap<Address, PayerEscrow>> {
+        let mut payers = BTreeMap::new();
+        for &payer in &self.payers {
+            let funding = self.settlement.payer_escrow(payer).await?;
+            payers.insert(
+                payer,
+                funding.unwrap_or(PayerEscrow {
+                    balance: mock_balance,
+                    ..PayerEscrow::default()
+                }),
+            );
+        }
+        Ok(payers)
     }
 }
 

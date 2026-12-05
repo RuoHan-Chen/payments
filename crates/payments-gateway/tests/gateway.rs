@@ -30,7 +30,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     task::Poll,
@@ -1219,6 +1219,7 @@ async fn balance_outage_at_startup_preserves_existing_receipt_retries() {
 #[derive(Clone, Copy)]
 enum BalanceRead {
     Available,
+    Gated,
     Pending,
     Unavailable,
 }
@@ -1227,6 +1228,9 @@ struct ControlledBalance {
     mock: MockSettlementAdapter,
     payers: BTreeMap<Address, PayerEscrow>,
     mode: Mutex<BalanceRead>,
+    balance_reads: AtomicUsize,
+    balance_started: tokio::sync::Notify,
+    allow_balance: tokio::sync::Semaphore,
     halted: AtomicBool,
     close_unavailable: AtomicBool,
 }
@@ -1237,6 +1241,9 @@ impl ControlledBalance {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
             payers: BTreeMap::new(),
             mode: Mutex::new(BalanceRead::Available),
+            balance_reads: AtomicUsize::new(0),
+            balance_started: tokio::sync::Notify::new(),
+            allow_balance: tokio::sync::Semaphore::new(0),
             halted: AtomicBool::new(false),
             close_unavailable: AtomicBool::new(false),
         }
@@ -1269,9 +1276,15 @@ impl SettlementAdapter for ControlledBalance {
     }
 
     async fn escrow_balance(&self) -> Result<u64> {
+        self.balance_reads.fetch_add(1, Ordering::Relaxed);
         let mode = *self.mode.lock().unwrap();
         match mode {
             BalanceRead::Available => self.mock.escrow_balance().await,
+            BalanceRead::Gated => {
+                self.balance_started.notify_one();
+                self.allow_balance.acquire().await.unwrap().forget();
+                self.mock.escrow_balance().await
+            }
             BalanceRead::Pending => std::future::pending().await,
             BalanceRead::Unavailable => Err(Error::Settlement("balance unavailable".into())),
         }
@@ -1288,6 +1301,74 @@ impl SettlementAdapter for ControlledBalance {
     fn network_info(&self) -> &NetworkInfo {
         self.mock.network_info()
     }
+}
+
+#[tokio::test]
+async fn public_state_refresh_is_throttled_and_does_not_block_paid_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(ControlledBalance::new());
+    let c = coordinator(&root.path().join("journal.jsonl"), settlement.clone());
+    let (origin, app) = serve(c).await;
+    let startup_reads = settlement.balance_reads.load(Ordering::Relaxed);
+    *settlement.mode.lock().unwrap() = BalanceRead::Gated;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let state_url = format!("{origin}/api/state");
+    let first = tokio::spawn({
+        let request = client.get(&state_url);
+        async move { request.send().await.unwrap().error_for_status().unwrap() }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        settlement.balance_started.notified(),
+    )
+    .await
+    .unwrap();
+
+    for _ in 0..3 {
+        let state: Value = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["escrow_balance_tinybars"], "10");
+    }
+    let paid: Value = client
+        .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paid["receiptVerified"], true);
+    settlement.allow_balance.add_permits(1);
+    first.await.unwrap();
+    for _ in 0..3 {
+        let state: Value = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["stats"]["accepted"], 1);
+    }
+    assert_eq!(
+        settlement.balance_reads.load(Ordering::Relaxed),
+        startup_reads + 1
+    );
+    app.abort();
 }
 
 #[tokio::test]
@@ -2670,6 +2751,7 @@ async fn anvil_publish_and_claim() {
         .contains("forced withdrawal pending"));
     rpc(&client, &url, "evm_increaseTime", json!([60])).await;
     rpc(&client, &url, "evm_mine", json!([])).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let after: Value = payer_state()
         .await
         .unwrap()

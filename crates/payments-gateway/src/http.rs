@@ -34,6 +34,7 @@ use tokio::{
 #[derive(Clone)]
 pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
+    state_refresh: Arc<Mutex<()>>,
     admissions: Arc<RwLock<()>>,
     origin: String,
     public_origin: Option<String>,
@@ -86,6 +87,7 @@ impl App {
             .map_err(|_| Error::Invalid("could not initialize crawler client"))?;
         Ok(Self {
             coordinator: Arc::new(Mutex::new(coordinator)),
+            state_refresh: Arc::default(),
             admissions: Arc::default(),
             origin: origin.trim_end_matches('/').into(),
             public_origin: None,
@@ -466,13 +468,25 @@ fn article(name: &str, publisher: &str, page: &str) -> String {
 }
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
-    let mut coordinator = app.coordinator.lock().await;
-    let balance = coordinator
-        .refresh_escrow_balance()
-        .await
-        .ok()
-        .map(|amount| amount.to_string());
-    let mut state = coordinator.state();
+    if let Ok(flight) = app.state_refresh.clone().try_lock_owned() {
+        let reader = app.coordinator.lock().await.stale_state_reader();
+        if let Some(reader) = reader {
+            let app = app.clone();
+            let _ = tokio::spawn(async move {
+                let _flight = flight;
+                let snapshot = reader.read().await;
+                let mut timing = None;
+                if snapshot.needs_forced_exit_timing() {
+                    if let Some(signer) = app.withdrawal_signers.values().next() {
+                        timing = signer.forced_exit_timing().await.ok();
+                    }
+                }
+                app.coordinator.lock().await.refresh_state(snapshot, timing);
+            })
+            .await;
+        }
+    }
+    let mut state = app.coordinator.lock().await.state();
     state["control_token_required"] = json!(app.control_token.is_some());
     if let Some(publishers) = state["publishers"].as_array_mut() {
         for publisher in publishers {
@@ -484,26 +498,7 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
             publisher["deliveryMode"] = json!(if proxy { "proxy" } else { "mock" });
         }
     }
-    state["escrow_balance_tinybars"] = json!(balance);
     state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
-    let halted = state["escrow_halted"] == true;
-    if !halted
-        && state["agents"].as_array().is_some_and(|agents| {
-            agents.iter().any(|a| {
-                a["payerEscrow"]["forcedAt"]
-                    .as_u64()
-                    .is_some_and(|at| at != 0)
-            })
-        })
-    {
-        if let Some(signer) = app.withdrawal_signers.values().next() {
-            if let Ok((chain_now, delay)) = signer.forced_exit_timing().await {
-                state["forced_exit_chain_now"] = json!(chain_now);
-                state["forced_exit_delay"] = json!(delay);
-                state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
-            }
-        }
-    }
     Json(state)
 }
 
