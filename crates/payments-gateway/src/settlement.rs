@@ -1,3 +1,4 @@
+pub use crate::audit::{AuditSink, NoopAuditSink};
 use crate::{
     display_hex, merkle::keccak, parse_hex, Address, Error, Hash, Manifest, Payout, Result,
 };
@@ -76,20 +77,6 @@ pub trait SettlementAdapter: Send + Sync {
     }
     fn is_mock(&self) -> bool {
         false
-    }
-}
-
-#[async_trait]
-pub trait AuditSink: Send + Sync {
-    async fn record_close(&self, manifest: &Manifest) -> Result<()>;
-}
-
-pub struct NoopAuditSink;
-
-#[async_trait]
-impl AuditSink for NoopAuditSink {
-    async fn record_close(&self, _: &Manifest) -> Result<()> {
-        Ok(())
     }
 }
 

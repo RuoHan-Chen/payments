@@ -26,6 +26,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
     <div class="status">
       <span class="badge positive" id="network">Connecting…</span><span class="badge" id="escrow"></span>
       <span class="badge" id="balance">Escrow pool —</span><span class="badge" id="epoch">Epoch —</span>
+      <span class="badge positive" id="hcs" hidden></span>
       <span class="badge">Trusted-Operator MVP • Composable <code>IValidityVerifier</code></span>
     </div>
   </header>
@@ -84,6 +85,7 @@ const names=new Map(s.publishers.map(p=>[p.id,p.name]));dst.replaceChildren();
 for(const e of epochs){const box=el('article'),head=el('div',null,'section-top'), title=el('div',null,'row');title.append(el('h3','Epoch '+e.epoch),el('span','ROOT_COMMITTED','badge positive'));
 head.append(title,button('Claim All (Batch)',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>'Batch paid · '+r.txHashes.length+' transaction(s)'),e.payouts.every(p=>p.status==='PAID')));box.append(head);
 const roots=el('div',null,'roots');for(const [name,value,url] of [['Claim root',e.claimRoot],['Matrix root',e.matrixRoot],['Close tx',e.txHash,e.hashScan]]){const r=el('div',name+' · ');r.append(link(value,url));roots.append(r)}box.append(roots);
+if(e.audit){const a=e.audit,r=el('div','HCS Consensus Log · ');r.append(link('Topic '+a.topic_id,a.hashscan_topic_url),' · ',link('Message #'+a.sequence_number,a.hashscan_message_url),' · ',link('Mirror Node',a.mirror_node_message_url));roots.append(r)}
 const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),el('small',p.publisher,'mono'));r.insertCell().textContent=fmt(p.amountTinybars)+' tb';
 const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
 const status=r.insertCell();status.append(el('strong',p.status,p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>run('/api/epochs/'+e.epoch+'/claim',{publisherId:p.publisherIds[0]},r=>'Claim paid · '+r.txHashes.length+' transaction(s)'),p.status==='PAID'))}
@@ -95,6 +97,7 @@ $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock
 $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_address,hedera?s.hashscan_base_url+'/contract/'+s.escrow_address:null));
 $('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
 $('epoch').textContent='Epoch '+s.epoch+' · '+s.phase;
+const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS Consensus Log · ',link(s.hcs_topic_id,s.hashscan_base_url+'/topic/'+s.hcs_topic_id));
 $('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'Awaiting local preconfirmations':s.avg_approval_ms.toFixed(2)+' ms avg local preconfirmation (incl. journal sync)';
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
 $('avoided').textContent=txs?fmt(crawls-txs):'0';

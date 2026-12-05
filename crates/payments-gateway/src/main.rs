@@ -1,13 +1,12 @@
 use commonware_codec::{Copying, Decode};
 use commonware_cryptography::{ed25519::PrivateKey, Signer};
 use payments_gateway::{
+    audit::{AuditSink, HcsAuditSink, NoopAuditSink},
     coordinator::Coordinator,
     http::{router, App},
     parse_hex,
     registry::{key_bytes, Agent, Publisher, Registry},
-    settlement::{
-        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, SettlementAdapter,
-    },
+    settlement::{EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, SettlementAdapter},
     Address, Error, Result,
 };
 use sha2::{Digest, Sha256};
@@ -113,13 +112,34 @@ async fn main() -> Result<()> {
         })
         .collect::<Result<_>>()?;
     let registry = Registry { agents, publishers };
+    let audit: Arc<dyn AuditSink> = match env::var("BAJILLION_HCS_TOPIC_ID") {
+        Ok(topic) => {
+            if settlement.network_info().chain_id != 296 || settlement.is_mock() {
+                return Err(Error::Invalid(
+                    "HCS audit requires Hedera Testnet EVM settlement",
+                ));
+            }
+            let key = env::var("BAJILLION_HCS_KEY").or_else(|_| required("BAJILLION_EVM_KEY"))?;
+            let helper = env::var("BAJILLION_HCS_HELPER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("scripts/hcs-submit.mjs"));
+            Arc::new(HcsAuditSink::new(
+                topic,
+                required("BAJILLION_HCS_OPERATOR_ID")?,
+                parse_hex(&key)?,
+                helper,
+            )?)
+        }
+        Err(env::VarError::NotPresent) => Arc::new(NoopAuditSink),
+        Err(_) => return Err(Error::Invalid("invalid BAJILLION_HCS_TOPIC_ID")),
+    };
     let mut coordinator = Coordinator::open(
         &journal,
         registry,
         operator,
         namespace.as_bytes(),
         settlement,
-        Arc::new(NoopAuditSink),
+        audit,
     )?;
     coordinator.recover().await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
