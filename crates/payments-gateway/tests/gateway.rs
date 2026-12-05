@@ -325,16 +325,23 @@ async fn admission_cannot_exceed_cached_escrow_capacity() {
 }
 
 #[tokio::test]
-async fn interrupted_close_refresh_does_not_leave_stale_capacity() {
+async fn interrupted_refresh_only_discards_capacity_after_epoch_transition() {
     let root = tempfile::tempdir().unwrap();
     let settlement = Arc::new(ControlledBalance::new());
     let mut c = coordinator(&root.path().join("journal.jsonl"), settlement.clone());
     c.recover().await.unwrap();
+    *settlement.mode.lock().unwrap() = BalanceRead::Pending;
+    let mut refreshing = Box::pin(c.refresh_escrow_balance());
+    poll_fn(|cx| {
+        assert!(refreshing.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(refreshing);
     let quote = c.quote("city-desk", "/page").unwrap();
     c.accept("city-desk", "/page", "<p>paid</p>", auth(quote, "first"))
         .unwrap();
 
-    *settlement.mode.lock().unwrap() = BalanceRead::Pending;
     let mut closing = Box::pin(c.close_epoch());
     poll_fn(|cx| {
         assert!(closing.as_mut().poll(cx).is_pending());

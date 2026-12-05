@@ -589,6 +589,7 @@ impl Coordinator {
     fn reset(&mut self, epoch: u64) {
         self.epoch = epoch;
         self.open_epoch_accrued = 0;
+        self.cached_unallocated_escrow = None;
         self.phase = Phase::Open;
         self.senders.clear();
         self.matrix.clear();
@@ -752,10 +753,9 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        self.cached_unallocated_escrow = None;
-        let balance = self.settlement.escrow_balance().await?;
-        self.cached_unallocated_escrow = Some(balance);
-        Ok(balance)
+        let balance = self.settlement.escrow_balance().await;
+        self.cached_unallocated_escrow = balance.as_ref().ok().copied();
+        balance
     }
 
     pub fn state(&self) -> Value {
