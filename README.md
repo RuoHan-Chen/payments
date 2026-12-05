@@ -27,6 +27,12 @@ Set `BAJILLION_UPSTREAMS=city-desk=http://127.0.0.1:4101` before starting the ga
 
 The local [`@x402/hedera-bajillion` SDK](sdk/x402-hedera-bajillion/README.md) provides the Node 22+ x402 HTTP handshake and DA hash verification. It takes an application-supplied Commonware signer and does not manage payer keys, verify receipt signatures, or authenticate HCS evidence.
 
+**Milestone 7: durable sender lanes.** Set `BAJILLION_ENGINE_LANES` to a positive integer (default `4`). The gateway reserves each payment against the payer and pool limits, then releases the coordinator lock while the sender's worker verifies, countersigns, and syncs the accepted payment and receipt. The gateway replies and forwards to an upstream only after that sync. An identical retry returns the original receipt, including after restart or halt. `/api/state` reports `engine_mode`, `engine_lanes`, and cumulative `engine_lane_stats`.
+
+Keep one gateway per data directory. Back up the epoch journal, its sibling `lanes/` directory, and `da/` together. The journal fences each close with the durable position of every lane; recovery rejects a cutoff without its WAL records. Existing journals can replay their legacy acceptance events. Do not change the lane count on an existing WAL directory; no online resharding or log compaction is provided. Approval syncs once per accepted payment; the existing in-memory operator benchmark does not measure this HTTP or disk path.
+
+Local verification: 141 Rust tests, 24 Solidity tests, six script tests, and three SDK tests passed with no failures. The unchanged in-memory engine smoke passed all four configurations; see [the M7 verification record](PROGRESS.md#milestone-7--http-ingress-and-sender-owned-wal-lanes).
+
 ### Quickstart: local Anvil
 
 Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq`, `curl`, and OpenSSL. From the repo root:
