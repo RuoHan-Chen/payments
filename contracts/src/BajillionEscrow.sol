@@ -23,6 +23,7 @@ contract BajillionEscrow {
     error PayoutFailed();
     error LengthMismatch();
     error Halted();
+    error ContractHalted();
     error InvalidChallenge();
 
     event Deposited(address indexed depositor, uint256 amount);
@@ -55,6 +56,7 @@ contract BajillionEscrow {
     }
 
     function deposit() external payable {
+        if (halted) revert ContractHalted();
         if (msg.value == 0) revert ZeroAmount();
         unallocatedEscrow += msg.value;
         emit Deposited(msg.sender, msg.value);

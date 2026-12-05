@@ -46,6 +46,16 @@ contract BajillionEscrowTest {
         escrow.deposit();
     }
 
+    function testDepositRevertsAfterHalt() public {
+        escrow.deposit{value: TOTAL - 1}();
+        _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        vm.prank(OWNER);
+        escrow.haltWithChallenge(1, keccak256("omission"), "");
+        vm.expectRevert(BajillionEscrow.ContractHalted.selector);
+        escrow.deposit{value: 1}();
+        require(escrow.unallocatedEscrow() == TOTAL - 1 - AMOUNT);
+    }
+
     function testOwnerHaltAllowsBatchClaims() public {
         escrow.deposit{value: TOTAL}();
         _close(_leaf(ALICE, AMOUNT), AMOUNT);
