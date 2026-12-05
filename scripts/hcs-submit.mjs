@@ -1,9 +1,16 @@
 import {
-  Client, PrivateKey, TopicCreateTransaction, TopicMessageSubmitTransaction, TransactionId,
+  AccountId, Client, PrivateKey, TopicCreateTransaction, TopicMessageSubmitTransaction, TransactionId,
 } from '@hashgraph/sdk';
 import { setTimeout as pause } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 const mirror = 'https://testnet.mirrornode.hedera.com/api/v1';
+
+class PayerMismatch extends Error {
+  constructor() {
+    super('HCS transaction is unverified and belongs to a different payer; restore the original payer to retry');
+  }
+}
 
 async function readMirror(path) {
   const response = await fetch(mirror + path, { signal: AbortSignal.timeout(5000) });
@@ -33,21 +40,35 @@ async function evidence(topic, id, message) {
   };
 }
 
-async function submit(client, topic, id, message) {
+function operatorClient(operator, key) {
+  return Client.forTestnet().setOperator(operator, key).setRequestTimeout(12000);
+}
+
+export async function submit(topic, id, message, operator) {
+  const parsed = /^(\d+\.\d+\.\d+)@(\d+)\.(\d{9})$/.exec(id);
+  if (!parsed || parsed[0] !== id) throw new Error('Invalid journaled HCS transaction ID');
+  const txId = TransactionId.fromString(id);
   const prior = await evidence(topic, id, message);
   if (prior) return prior;
-  const start = Number(id.split('@')[1]);
-  if (Date.now() / 1000 - start < 120) {
+  if (txId.accountId.toString() !== AccountId.fromString(operator).toString()) {
+    throw new PayerMismatch();
+  }
+  const [, , seconds, nanos] = parsed;
+  if (Date.now() / 1000 - (Number(seconds) + Number(nanos) / 1e9) < 120) {
+    const key = PrivateKey.fromStringECDSA(process.env.BAJILLION_HCS_KEY);
+    const client = operatorClient(operator, key);
     try {
       await new TopicMessageSubmitTransaction()
         .setTopicId(topic)
         .setMessage(message)
         .setMaxChunks(1)
-        .setTransactionId(TransactionId.fromString(id))
+        .setTransactionId(txId)
         .setRegenerateTransactionId(false)
         .execute(client);
     } catch {
       // A transport error or duplicate precheck does not rule out consensus.
+    } finally {
+      client.close();
     }
   }
   for (let i = 0; i < 15; i++) {
@@ -61,30 +82,33 @@ async function submit(client, topic, id, message) {
 async function main() {
   const [operation, topic, id, message] = process.argv.slice(2);
   const operator = process.env.BAJILLION_HCS_OPERATOR_ID;
-  const key = PrivateKey.fromStringECDSA(process.env.BAJILLION_HCS_KEY);
-  const client = Client.forTestnet().setOperator(operator, key).setRequestTimeout(12000);
-  try {
-    if (operation === 'create') {
+  if (operation === 'create') {
+    const key = PrivateKey.fromStringECDSA(process.env.BAJILLION_HCS_KEY);
+    const client = operatorClient(operator, key);
+    try {
       const response = await new TopicCreateTransaction()
         .setTopicMemo('Bajillion gateway close audit v1')
         .setSubmitKey(key.publicKey)
         .execute(client);
       const receipt = await response.getReceipt(client);
       return { topic_id: receipt.topicId.toString(), transaction_id: response.transactionId.toString() };
+    } finally {
+      client.close();
     }
-    if (operation !== 'submit' || !id.startsWith(operator + '@')
-      || !/^\d+\.\d+\.\d+$/.test(topic) || Buffer.byteLength(message) > 1024) {
-      throw new Error('Invalid HCS helper arguments');
-    }
-    return await submit(client, topic, id, message);
-  } finally {
-    client.close();
   }
+  if (operation !== 'submit' || !/^\d+\.\d+\.\d+$/.test(topic)
+    || typeof message !== 'string' || Buffer.byteLength(message) > 1024) {
+    throw new Error('Invalid HCS helper arguments');
+  }
+  return await submit(topic, id, message, operator);
 }
 
-try {
-  console.log(JSON.stringify(await main()));
-} catch {
-  console.error('HCS helper failed; no verified result');
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    console.log(JSON.stringify(await main()));
+  } catch (error) {
+    const mismatch = error instanceof PayerMismatch;
+    console.error(mismatch ? error.message : 'HCS helper failed; no verified result');
+    process.exitCode = mismatch ? 2 : 1;
+  }
 }

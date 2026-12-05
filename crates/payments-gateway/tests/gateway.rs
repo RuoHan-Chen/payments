@@ -204,6 +204,15 @@ async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
 
 #[tokio::test]
 async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
+    check_pending_audit_restart(false).await;
+}
+
+#[tokio::test]
+async fn failing_pending_audit_does_not_block_receipts_or_prior_claims() {
+    check_pending_audit_restart(true).await;
+}
+
+async fn check_pending_audit_restart(configured: bool) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("audit.jsonl");
     let info = NetworkInfo::new(31337, [1; 20]);
@@ -237,8 +246,34 @@ async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
     drop(c);
 
     let mock = Arc::new(MockSettlementAdapter::new(info, 1_000));
-    let (origin, app) = serve(coordinator(&path, mock.clone())).await;
+    let restarted = if configured {
+        audited_coordinator(&path, mock.clone(), sink.clone())
+    } else {
+        coordinator(&path, mock.clone())
+    };
+    let (origin, app) = serve(restarted).await;
     let client = Client::new();
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["epoch"], 2);
+    assert_eq!(state["phase"], "VALIDATED");
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let attempts: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "AUDIT_PREPARED")
+        .collect();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0]["attempt"]["transaction_id"],
+        sink.calls.lock().unwrap()[0].0.transaction_id
+    );
     let replay = client
         .get(format!("{origin}{page}"))
         .header(x402::SIGNATURE, x402::encode(&auth).unwrap())
@@ -254,12 +289,16 @@ async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
         .send()
         .await
         .unwrap();
-    assert_eq!(close.status(), StatusCode::CONFLICT);
-    assert!(close
-        .text()
-        .await
-        .unwrap()
-        .contains("pending audit requires its original HCS topic"));
+    let (status, message) = if configured {
+        (StatusCode::BAD_GATEWAY, "audit unavailable")
+    } else {
+        (
+            StatusCode::CONFLICT,
+            "pending audit requires its original HCS topic",
+        )
+    };
+    assert_eq!(close.status(), status);
+    assert!(close.text().await.unwrap().contains(message));
     assert!(mock.query_epoch_root(2).await.unwrap().is_none());
     let claim = client
         .post(format!("{origin}/api/epochs/1/claim-batch"))
@@ -268,16 +307,33 @@ async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
         .await
         .unwrap();
     assert_eq!(claim.status(), StatusCode::OK);
-    app.abort();
-    let _ = app.await;
-
     sink.fail.store(false, Ordering::Relaxed);
-    let mut c = audited_coordinator(&path, mock, sink.clone());
-    c.recover().await.unwrap();
-    assert_eq!(c.state()["epoch"], 3);
+    if configured {
+        let result: Value = client
+            .post(format!("{origin}/api/epochs/close"))
+            .header("X-Bajillion-Control", "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "ROOT_COMMITTED");
+        assert_eq!(result["epoch"], 2);
+        app.abort();
+        let _ = app.await;
+    } else {
+        app.abort();
+        let _ = app.await;
+        let mut c = audited_coordinator(&path, mock, sink.clone());
+        c.recover().await.unwrap();
+        assert_eq!(c.state()["epoch"], 3);
+    }
     let calls = sink.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls.len(), if configured { 4 } else { 2 });
+    assert!(calls.iter().all(|call| call == &calls[0]));
 }
 
 async fn serve(mut c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {

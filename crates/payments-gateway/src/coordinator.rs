@@ -42,6 +42,17 @@ enum Phase {
     Committed,
 }
 
+enum CloseError {
+    BlockedAudit(Error),
+    Fatal(Error),
+}
+
+impl From<Error> for CloseError {
+    fn from(error: Error) -> Self {
+        Self::Fatal(error)
+    }
+}
+
 pub struct Coordinator {
     journal: Journal,
     config: Config,
@@ -498,6 +509,14 @@ impl Coordinator {
 
     /// Returns None for an empty epoch, leaving its number available for the next real close.
     pub async fn close_epoch(&mut self) -> Result<Option<(Manifest, String)>> {
+        self.try_close_epoch().await.map_err(|error| match error {
+            CloseError::BlockedAudit(error) | CloseError::Fatal(error) => error,
+        })
+    }
+
+    async fn try_close_epoch(
+        &mut self,
+    ) -> std::result::Result<Option<(Manifest, String)>, CloseError> {
         if matches!(self.phase, Phase::Committed) {
             self.open_next()?;
         }
@@ -542,7 +561,7 @@ impl Coordinator {
                         matches_published(&manifest, &close)?;
                         close.tx_hash
                     }
-                    None => return Err(error),
+                    None => return Err(error.into()),
                 },
             }
         };
@@ -557,7 +576,7 @@ impl Coordinator {
         Ok(Some((manifest, hash)))
     }
 
-    async fn audit_close(&mut self, manifest: &Manifest) -> Result<()> {
+    async fn audit_close(&mut self, manifest: &Manifest) -> std::result::Result<(), CloseError> {
         if self.audit_records.contains_key(&self.epoch) {
             return Ok(());
         }
@@ -572,17 +591,21 @@ impl Coordinator {
             self.audit_attempt = Some(attempt);
         }
         if self.pending_audit_topic_missing() {
-            return Err(Error::Conflict(
+            return Err(CloseError::BlockedAudit(Error::Conflict(
                 "pending audit requires its original HCS topic",
-            ));
+            )));
         }
         let attempt = self.audit_attempt.as_ref().unwrap();
         let message = close_message(manifest, self.settlement.network_info());
-        let record = self.audit.record_close(attempt, &message).await?;
+        let record = self
+            .audit
+            .record_close(attempt, &message)
+            .await
+            .map_err(CloseError::BlockedAudit)?;
         if !record.matches(attempt, &message) {
-            return Err(Error::Conflict(
+            return Err(CloseError::BlockedAudit(Error::Conflict(
                 "HCS evidence does not match validated close",
-            ));
+            )));
         }
         self.journal.append(&Event::Audited {
             epoch: self.epoch,
@@ -755,7 +778,13 @@ impl Coordinator {
                 self.epoch
             );
         } else if !matches!(self.phase, Phase::Open) {
-            self.close_epoch().await?;
+            match self.try_close_epoch().await {
+                Ok(_) => {}
+                Err(CloseError::BlockedAudit(error)) => {
+                    eprintln!("Epoch {} remains frozen: {error}", self.epoch);
+                }
+                Err(CloseError::Fatal(error)) => return Err(error),
+            }
         }
         let pending: Vec<_> = self
             .history

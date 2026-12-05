@@ -171,6 +171,11 @@ impl AuditSink for HcsAuditSink {
             .await
             .map_err(|_| Error::Settlement("HCS helper timed out; retry the same epoch".into()))?
             .map_err(|_| Error::Settlement("could not run HCS helper".into()))?;
+        if output.status.code() == Some(2) {
+            return Err(Error::Settlement(
+                "unverified HCS transaction belongs to a different payer; restore the original payer to retry".into(),
+            ));
+        }
         if !output.status.success() {
             return Err(Error::Settlement(format!(
                 "HCS transaction {} is not verified; retry the same epoch",
