@@ -511,9 +511,14 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
     let mapping = Upstreams::configured(&mapping, c.registry()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let app = App::new(c, origin.clone(), BTreeMap::new(), NAMESPACE)
-        .unwrap()
-        .with_upstreams(mapping);
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_upstreams(mapping);
     let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
     let client = Client::new();
     let url = format!("{origin}/crawl/city-desk/news/today?edition=one");
@@ -555,6 +560,20 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         state["recent_crawls"][0]["path"],
         "/crawl/city-desk/news/today"
     );
+    let trace: Value = client
+        .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trace["receiptVerified"], true);
+    assert_eq!(trace["receipt"]["cumulativeAmount"], "20");
     gateway.abort();
     upstream_task.abort();
 }

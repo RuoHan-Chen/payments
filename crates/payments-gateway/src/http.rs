@@ -706,7 +706,7 @@ async fn paid_fetch(
             .await
             .map_err(|_| Error::Conflict("paid crawl request failed after retry"))?,
     };
-    if response.status() != StatusCode::OK {
+    if !response.status().is_success() {
         return Err(Error::Conflict("paid crawl was not accepted"));
     }
     let result: PaymentResponse = response_header(&response, x402::RESPONSE)?;
