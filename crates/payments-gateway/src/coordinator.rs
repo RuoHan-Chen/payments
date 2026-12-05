@@ -1,4 +1,5 @@
 use crate::{
+    audit::{close_message, AuditAttempt, AuditRecord},
     display_hex,
     journal::{Accepted, Config, Event, Journal, Quote},
     merkle,
@@ -50,6 +51,8 @@ pub struct Coordinator {
     cached_unallocated_escrow: Option<u64>,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
+    audit_attempt: Option<AuditAttempt>,
+    audit_records: BTreeMap<u64, AuditRecord>,
     epoch: u64,
     phase: Phase,
     checkpoint: CloseCheckpoint,
@@ -105,6 +108,8 @@ impl Coordinator {
             cached_unallocated_escrow: None,
             open_epoch_accrued: 0,
             audit,
+            audit_attempt: None,
+            audit_records: BTreeMap::new(),
             epoch: FIRST_EPOCH,
             phase: Phase::Open,
             checkpoint: genesis_checkpoint(),
@@ -516,14 +521,17 @@ impl Coordinator {
             .manifest
             .clone()
             .ok_or(Error::Conflict("missing validated manifest"))?;
-        let hash = if let Some(close) = self.settlement.query_epoch_root(self.epoch).await? {
+        let published = self.settlement.query_epoch_root(self.epoch).await?;
+        if published.is_none() || self.audit_attempt.is_some() {
+            self.audit_close(&manifest).await?;
+        }
+        let hash = if let Some(close) = published {
             matches_published(&manifest, &close)?;
             if matches!(self.phase, Phase::Validated) {
                 self.submitted(Some(close.tx_hash.clone()))?;
             }
             close.tx_hash
         } else {
-            self.audit.record_close(&manifest).await?;
             if matches!(self.phase, Phase::Validated) {
                 self.submitted(None)?;
             }
@@ -547,6 +555,41 @@ impl Coordinator {
         self.open_next()?;
         let _ = self.refresh_escrow_balance().await;
         Ok(Some((manifest, hash)))
+    }
+
+    async fn audit_close(&mut self, manifest: &Manifest) -> Result<()> {
+        if self.audit_records.contains_key(&self.epoch) {
+            return Ok(());
+        }
+        if self.audit_attempt.is_none() {
+            let Some(attempt) = self.audit.prepare()? else {
+                return Ok(());
+            };
+            self.journal.append(&Event::AuditPrepared {
+                epoch: self.epoch,
+                attempt: attempt.clone(),
+            })?;
+            self.audit_attempt = Some(attempt);
+        }
+        let attempt = self.audit_attempt.as_ref().unwrap();
+        if self.audit.topic_id() != Some(attempt.topic_id.as_str()) {
+            return Err(Error::Conflict(
+                "pending audit requires its original HCS topic",
+            ));
+        }
+        let message = close_message(manifest, self.settlement.network_info());
+        let record = self.audit.record_close(attempt, &message).await?;
+        if !record.matches(attempt, &message) {
+            return Err(Error::Conflict(
+                "HCS evidence does not match validated close",
+            ));
+        }
+        self.journal.append(&Event::Audited {
+            epoch: self.epoch,
+            record: record.clone(),
+        })?;
+        self.audit_records.insert(self.epoch, record);
+        Ok(())
     }
 
     fn submitted(&mut self, tx_hash: Option<String>) -> Result<()> {
@@ -590,6 +633,7 @@ impl Coordinator {
         self.epoch = epoch;
         self.open_epoch_accrued = 0;
         self.cached_unallocated_escrow = None;
+        self.audit_attempt = None;
         self.phase = Phase::Open;
         self.senders.clear();
         self.matrix.clear();
@@ -644,6 +688,30 @@ impl Coordinator {
                 self.manifest = Some(manifest);
                 self.pending_checkpoint = Some(next);
                 self.phase = Phase::Validated;
+            }
+            Event::AuditPrepared { epoch, attempt }
+                if epoch == self.epoch
+                    && matches!(self.phase, Phase::Validated | Phase::Submitted)
+                    && self.audit_attempt.is_none() =>
+            {
+                self.audit_attempt = Some(attempt);
+            }
+            Event::Audited { epoch, record }
+                if epoch == self.epoch
+                    && matches!(self.phase, Phase::Validated | Phase::Submitted)
+                    && !self.audit_records.contains_key(&epoch)
+                    && self
+                        .audit_attempt
+                        .as_ref()
+                        .zip(self.manifest.as_ref())
+                        .is_some_and(|(attempt, manifest)| {
+                            record.matches(
+                                attempt,
+                                &close_message(manifest, self.settlement.network_info()),
+                            )
+                        }) =>
+            {
+                self.audit_records.insert(epoch, record);
             }
             Event::Submitted { epoch, .. }
                 if epoch == self.epoch
@@ -780,7 +848,8 @@ impl Coordinator {
                     "hashScan":claim.and_then(|hash| network.tx_link(hash))})
             }).collect();
             json!({"epoch":m.epoch,"claimRoot":display_hex(&m.claim_root),"matrixRoot":display_hex(&m.matrix_root),
-                "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),"payouts":payouts})
+                "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),
+                "audit":self.audit_records.get(&m.epoch).map(AuditRecord::state),"payouts":payouts})
         }).collect();
         let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
             json!({"agentId":agent,"publisherId":publisher,"count":count,"amountTinybars":amount.to_string()})).collect();
@@ -793,7 +862,7 @@ impl Coordinator {
         "avg_approval_ms":(self.measured_approvals > 0).then(|| self.approval_latency.as_secs_f64() * 1_000.0 / self.measured_approvals as f64),
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
-        "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},
+        "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
         "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
     }

@@ -20,6 +20,7 @@ __pycache__/
 
 # Foundry broadcast artifacts
 /contracts/broadcast/
+/scripts/node_modules/
 
 # Benchmark scratch data and large profiles
 /tmp/

@@ -4,6 +4,7 @@ use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
 use payments_client::{Map, Namespace, SignedRequest};
 use payments_commonware::approval::SenderState;
 use payments_gateway::{
+    audit::{AuditAttempt, AuditRecord, AuditSink},
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
     http::{router, App},
@@ -24,7 +25,10 @@ use std::{
     future::{poll_fn, Future},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     task::Poll,
     time::Duration,
 };
@@ -77,15 +81,125 @@ fn registry() -> Registry {
 }
 
 fn coordinator(path: &Path, settlement: Arc<dyn SettlementAdapter>) -> Coordinator {
-    Coordinator::open(
-        path,
-        registry(),
-        operator(),
-        NAMESPACE,
-        settlement,
-        Arc::new(NoopAuditSink),
-    )
-    .unwrap()
+    audited_coordinator(path, settlement, Arc::new(NoopAuditSink))
+}
+
+fn audited_coordinator(
+    path: &Path,
+    settlement: Arc<dyn SettlementAdapter>,
+    audit: Arc<dyn AuditSink>,
+) -> Coordinator {
+    Coordinator::open(path, registry(), operator(), NAMESPACE, settlement, audit).unwrap()
+}
+
+#[derive(Default)]
+struct RecordingAudit {
+    fail: AtomicBool,
+    calls: Mutex<Vec<(AuditAttempt, String)>>,
+}
+
+#[async_trait]
+impl AuditSink for RecordingAudit {
+    fn topic_id(&self) -> Option<&str> {
+        Some("0.0.42")
+    }
+
+    fn prepare(&self) -> Result<Option<AuditAttempt>> {
+        Ok(Some(AuditAttempt {
+            topic_id: "0.0.42".into(),
+            transaction_id: "0.0.7@123.456000000".into(),
+        }))
+    }
+
+    async fn record_close(&self, attempt: &AuditAttempt, message: &str) -> Result<AuditRecord> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((attempt.clone(), message.into()));
+        if self.fail.load(Ordering::Relaxed) {
+            return Err(Error::Settlement("audit unavailable".into()));
+        }
+        Ok(AuditRecord {
+            topic_id: attempt.topic_id.clone(),
+            sequence_number: 1,
+            consensus_timestamp: "124.000000001".into(),
+            running_hash: "mirror-running-hash".into(),
+            transaction_id: attempt.transaction_id.clone(),
+            message_json: message.into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("audit.jsonl");
+    let info = NetworkInfo::new(31337, [1; 20]);
+    let mock = Arc::new(MockSettlementAdapter::new(info.clone(), 1_000));
+    let sink = Arc::new(RecordingAudit::default());
+    sink.fail.store(true, Ordering::Relaxed);
+    let mut c = audited_coordinator(&path, mock.clone(), sink.clone());
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    c.accept("city-desk", "/page", "<p>paid</p>", auth(quote, "first"))
+        .unwrap();
+    assert!(c
+        .close_epoch()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("audit unavailable"));
+    assert_eq!(c.state()["phase"], "VALIDATED");
+    assert!(mock.query_epoch_root(1).await.unwrap().is_none());
+    let journal = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        journal.find("\"event\":\"VALIDATED\"").unwrap()
+            < journal.find("\"event\":\"AUDIT_PREPARED\"").unwrap()
+    );
+    assert!(!journal.contains("\"event\":\"AUDITED\""));
+    drop(c);
+
+    sink.fail.store(false, Ordering::Relaxed);
+    let mut c = audited_coordinator(&path, mock, sink.clone());
+    c.recover().await.unwrap();
+    let state = c.state();
+    assert_eq!(state["hcs_topic_id"], "0.0.42");
+    let epoch = &state["history"][0];
+    assert_eq!(epoch["audit"]["sequence_number"], 1);
+    assert_eq!(
+        epoch["audit"]["mirror_node_message_url"],
+        "https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.42/messages/1"
+    );
+    {
+        let calls = sink.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], calls[1]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[1].1).unwrap(),
+            json!({
+                "v": 1, "epoch": 1, "claimRoot": epoch["claimRoot"], "matrixRoot": epoch["matrixRoot"],
+                "totalPayoutTinybars": "10", "activePairs": 1, "escrow": display_hex(&info.escrow),
+                "chainId": 31337,
+            })
+        );
+    }
+
+    let interrupted = root.path().join("after-audit.jsonl");
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let durable = journal
+        .lines()
+        .take_while(|line| !line.contains("\"event\":\"SUBMITTED\""))
+        .collect::<Vec<_>>();
+    assert!(durable.last().unwrap().contains("\"event\":\"AUDITED\""));
+    std::fs::write(&interrupted, format!("{}\n", durable.join("\n"))).unwrap();
+    let mut resumed = audited_coordinator(
+        &interrupted,
+        Arc::new(MockSettlementAdapter::new(info, 1_000)),
+        sink.clone(),
+    );
+    resumed.recover().await.unwrap();
+    assert_eq!(resumed.state()["history"][0]["audit"], epoch["audit"]);
+    assert_eq!(sink.calls.lock().unwrap().len(), 2);
 }
 
 async fn serve(mut c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {

@@ -1,4 +1,9 @@
-use crate::{registry::Registry, x402::Requirements, Address, Error, Hash, Manifest, Result};
+use crate::{
+    audit::{AuditAttempt, AuditRecord},
+    registry::Registry,
+    x402::Requirements,
+    Address, Error, Hash, Manifest, Result,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -49,6 +54,14 @@ pub enum Event {
     },
     Validated {
         manifest: Manifest,
+    },
+    AuditPrepared {
+        epoch: u64,
+        attempt: AuditAttempt,
+    },
+    Audited {
+        epoch: u64,
+        record: AuditRecord,
     },
     Submitted {
         epoch: u64,
