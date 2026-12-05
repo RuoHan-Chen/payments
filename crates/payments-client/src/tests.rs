@@ -20,6 +20,16 @@ fn payment(id: u64, payer: u32, payee: u32, amount: u64, seq: u64) -> Payment {
 }
 
 #[test]
+fn prepared_request_can_be_verified_before_recording() {
+    let namespace = Namespace::new(NAMESPACE_BYTES);
+    let mut client = Client::new(&scenario(), namespace.clone());
+    let prepared = client.prepare(&payment(1, 0, 1, 5, 0)).unwrap();
+    let request = prepared.signed_request().clone();
+    assert!(verify_request(&request, &namespace, client.epoch()).is_some());
+    assert_eq!(client.record(prepared, true), request);
+}
+
+#[test]
 fn request_extends_last_acknowledged_state_not_after_reject() {
     let scenario = scenario();
     let namespace = Namespace::new(NAMESPACE_BYTES);
