@@ -197,11 +197,31 @@ impl Coordinator {
             return Err(Error::Invalid("the benchmark operator key is not allowed"));
         }
         let (journal, events) = Journal::open(path)?;
+        let mut wal_initialized = false;
+        let mut has_sharded_cutoff = false;
+        for event in &events {
+            match event {
+                Event::EngineWalInitialized { lanes: saved_lanes } => {
+                    if wal_initialized || *saved_lanes != lanes {
+                        return Err(Error::Conflict(
+                            "journal WAL lane layout does not match configuration",
+                        ));
+                    }
+                    wal_initialized = true;
+                }
+                Event::Frozen {
+                    lane_cutoff: Some(_),
+                    ..
+                } => has_sharded_cutoff = true,
+                _ => {}
+            }
+        }
         let recovery = LiveEngine::recover(LiveEngineConfig {
             operator: operator.clone(),
             namespace: namespace.to_vec(),
             lanes,
             wal_dir,
+            require_existing_wal: wal_initialized || has_sharded_cutoff,
         })?;
         let mut wal_epochs = BTreeMap::<u64, Vec<(usize, &WalRecord)>>::new();
         for (lane, records) in recovery.records.iter().enumerate() {
@@ -305,6 +325,10 @@ impl Coordinator {
             if matches!(this.phase, Phase::Committed) {
                 this.open_next()?;
             }
+        }
+        if !wal_initialized {
+            this.journal
+                .append(&Event::EngineWalInitialized { lanes })?;
         }
         this.engine = Some(Arc::new(recovery.start(
             this.epoch,
@@ -1358,6 +1382,7 @@ impl Coordinator {
 
     fn replay(&mut self, event: Event) -> Result<()> {
         match event {
+            Event::EngineWalInitialized { .. } => {}
             Event::Open { epoch, config }
                 if matches!(self.phase, Phase::Committed)
                     && self.epoch.checked_add(1) == Some(epoch)
