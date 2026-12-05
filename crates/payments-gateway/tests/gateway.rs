@@ -551,6 +551,10 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .await
         .unwrap();
     assert_eq!(state["stats"]["epochCrawls"], 1);
+    assert_eq!(
+        state["recent_crawls"][0]["path"],
+        "/crawl/city-desk/news/today"
+    );
     gateway.abort();
     upstream_task.abort();
 }

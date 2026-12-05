@@ -584,8 +584,12 @@ impl Coordinator {
             if self.recent_crawls.len() == 10 {
                 self.recent_crawls.pop_back();
             }
+            let path = quote
+                .page
+                .split_once('?')
+                .map_or(quote.page.as_str(), |(path, _)| path);
             self.recent_crawls.push_front(json!({
-                "agentId":record.agent,"publisherId":record.publisher,"path":quote.page,
+                "agentId":record.agent,"publisherId":record.publisher,"path":path,
                 "paymentRequired":{"x402Version":2,"accepts":[quote.accepted]},
                 "paymentResponse":response,
             }));
