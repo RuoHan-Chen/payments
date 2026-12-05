@@ -158,7 +158,7 @@ impl Coordinator {
             })?;
         } else {
             let mut events = events.into_iter();
-            if !matches!(events.next(), Some(Event::Open { epoch: FIRST_EPOCH, config }) if config == this.config)
+            if !matches!(events.next(), Some(Event::Open { epoch: FIRST_EPOCH, config }) if this.matches_journal_config(&config))
             {
                 return Err(Error::Conflict(
                     "journal configuration does not match registry, operator, namespace or chain",
@@ -178,6 +178,24 @@ impl Coordinator {
 
     pub fn registry(&self) -> &Registry {
         &self.config.registry
+    }
+
+    fn matches_journal_config(&self, saved: &Config) -> bool {
+        if saved == &self.config {
+            return true;
+        }
+        if self.settlement.is_mock() {
+            let mut saved = saved.clone();
+            for (id, agent) in &mut saved.registry.agents {
+                if agent.payer_address == [0; 20] {
+                    if let Some(configured) = self.registry().agents.get(id) {
+                        agent.payer_address = configured.payer_address;
+                    }
+                }
+            }
+            return saved == self.config;
+        }
+        false
     }
 
     pub(crate) fn swarm_capacity(&self) -> u64 {
@@ -825,7 +843,7 @@ impl Coordinator {
             Event::Open { epoch, config }
                 if matches!(self.phase, Phase::Committed)
                     && self.epoch.checked_add(1) == Some(epoch)
-                    && config == self.config =>
+                    && self.matches_journal_config(&config) =>
             {
                 self.reset(epoch)
             }
@@ -857,9 +875,12 @@ impl Coordinator {
             Event::Frozen { epoch } if epoch == self.epoch && matches!(self.phase, Phase::Open) => {
                 self.phase = Phase::Frozen
             }
-            Event::Validated { manifest } if matches!(self.phase, Phase::Frozen) => {
+            Event::Validated { mut manifest } if matches!(self.phase, Phase::Frozen) => {
                 let (rebuilt, next) =
                     self.validate_close(&self.signed_close()?, &manifest.withdrawals)?;
+                if self.settlement.is_mock() && manifest.payer_debits.is_empty() {
+                    manifest.payer_debits.clone_from(&rebuilt.payer_debits);
+                }
                 if manifest != rebuilt {
                     return Err(Error::Conflict(
                         "journaled manifest differs from recovered close",

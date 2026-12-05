@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Agent {
     pub name: String,
     pub public_key: [u8; 32],
+    #[serde(default)]
     pub payer_address: Address,
     pub budget_tinybars: u64,
 }

@@ -142,6 +142,61 @@ impl AuditSink for RecordingAudit {
 }
 
 #[tokio::test]
+async fn legacy_mock_journal_reopens_with_committed_history_and_receipt_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("legacy.jsonl");
+    let mock = || {
+        Arc::new(MockSettlementAdapter::new(
+            NetworkInfo::new(31337, [1; 20]),
+            1000,
+        ))
+    };
+    let mut c = coordinator(&path, mock());
+    c.recover().await.unwrap();
+    let first = auth(c.quote("city-desk", "/page").unwrap(), "legacy");
+    let accepted = c
+        .accept("city-desk", "/page", "paid", first.clone())
+        .unwrap();
+    c.close_epoch().await.unwrap();
+    drop(c);
+
+    let contents = std::fs::read_to_string(&path).unwrap();
+    let legacy = contents
+        .lines()
+        .map(|line| {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            if event["event"] == "OPEN" {
+                event["config"]["registry"]["agents"]["agent"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("payerAddress");
+            } else if event["event"] == "VALIDATED" {
+                let manifest = event["manifest"].as_object_mut().unwrap();
+                manifest.remove("payerDebits");
+                manifest.remove("withdrawals");
+            }
+            format!("{event}\n")
+        })
+        .collect::<String>();
+    std::fs::write(&path, legacy).unwrap();
+
+    let mut recovered = coordinator(&path, mock());
+    recovered.recover().await.unwrap();
+    assert_eq!(recovered.epoch(), 2);
+    assert_eq!(
+        recovered.registry().agents["agent"].payer_address,
+        payer_address()
+    );
+    assert_eq!(
+        recovered
+            .accept("city-desk", "/page", "paid", first)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+}
+
+#[tokio::test]
 async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("audit.jsonl");
