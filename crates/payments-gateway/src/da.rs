@@ -73,6 +73,12 @@ impl DaStore {
     pub fn put(&self, bundle: &DaCloseBundle) -> Result<Hash> {
         let hash = bundle.verify_hash()?;
         fs::create_dir_all(&self.0)?;
+        let parent = self
+            .0
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::File::open(parent)?.sync_all()?;
         let path = self.path(hash);
         if path.exists() {
             self.get(hash)?;
