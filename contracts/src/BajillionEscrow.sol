@@ -217,8 +217,7 @@ contract BajillionEscrow {
             uint256 amount = amounts[i];
             SoftWithdraw storage request = softWithdrawals[payer];
             if (amount == 0 || amount > request.amount || amount > payerEscrow[payer]) revert InvalidWithdrawal();
-            request.amount -= amount;
-            if (request.amount == 0) delete softWithdrawals[payer];
+            delete softWithdrawals[payer];
             payerEscrow[payer] -= amount;
             totalPayerEscrow -= amount;
             claimableWithdrawals[payer] += amount;

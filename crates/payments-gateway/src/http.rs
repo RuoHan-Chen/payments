@@ -269,7 +269,11 @@ async fn withdraw(
         .ok_or(Error::NotFound("withdrawal demo signer"))?;
     let mut coordinator = app.coordinator.lock().await;
     let hash = match request {
-        Withdrawal::Soft { amount } => signer.request_soft_withdraw(amount).await?,
+        Withdrawal::Soft { amount } => {
+            signer
+                .request_soft_withdraw(coordinator.soft_withdraw_amount(&agent, amount).await?)
+                .await?
+        }
         Withdrawal::Claim => signer.claim_withdrawal().await?,
         Withdrawal::RequestForced => signer.request_forced_withdraw().await?,
         Withdrawal::ExecuteForced => signer.execute_forced_withdraw().await?,

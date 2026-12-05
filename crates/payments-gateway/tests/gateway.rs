@@ -1484,7 +1484,13 @@ async fn anvil_publish_and_claim() {
             .status(),
         StatusCode::FORBIDDEN
     );
-    withdrawal(json!({"action":"soft","amount":100}))
+    let balance = settlement
+        .payer_escrow(payer_address())
+        .await
+        .unwrap()
+        .unwrap()
+        .balance;
+    withdrawal(json!({"action":"soft","amount":balance}))
         .await
         .unwrap()
         .error_for_status()
@@ -1494,7 +1500,8 @@ async fn anvil_publish_and_claim() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(payer.soft_amount, 100);
+    let claimable = balance - 60;
+    assert_eq!(payer.soft_amount, claimable);
     let close: Value = control("/api/epochs/close")
         .send()
         .await
@@ -1520,11 +1527,9 @@ async fn anvil_publish_and_claim() {
         json!(addresses)
     );
     assert_eq!(state["history"][1]["committee"]["threshold"], 2);
-    assert_eq!(state["agents"][0]["payerEscrow"]["claimable"], 100);
-    assert_eq!(
-        state["agents"][0]["payerEscrow"]["balance"],
-        payer.balance - 160
-    );
+    assert_eq!(state["agents"][0]["payerEscrow"]["claimable"], claimable);
+    assert_eq!(state["agents"][0]["payerEscrow"]["balance"], 0);
+    assert_eq!(state["agents"][0]["payerEscrow"]["softAmount"], 0);
     let replay_path = temp.path().join("committee-replay.jsonl");
     std::fs::copy(&path, &replay_path).unwrap();
     let restarted = coordinator(&replay_path, settlement.clone());
@@ -1538,6 +1543,25 @@ async fn anvil_publish_and_claim() {
         .await
         .unwrap();
     assert_eq!(claim.status(), StatusCode::OK);
+    settlement.deposit_for(payer_address(), 10).await.unwrap();
+    client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let topup: Value = control("/api/simulate")
+        .json(&json!({"requests":1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(topup["paid"], 1);
     withdrawal(json!({"action":"request_forced"}))
         .await
         .unwrap()
@@ -1581,7 +1605,7 @@ async fn anvil_publish_and_claim() {
         .unwrap()
         .unwrap();
     assert_eq!(exited.balance, 0);
-    assert_eq!(exited.claimable, 100);
+    assert_eq!(exited.claimable, claimable);
     assert_eq!(exited.forced_at, 0);
     settlement.deposit_for(payer_address(), 1000).await.unwrap();
     client

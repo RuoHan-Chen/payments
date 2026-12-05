@@ -261,6 +261,25 @@ contract BajillionEscrowTest {
         require(ALICE.balance == before + AMOUNT && address(escrow).balance == 0);
     }
 
+    function testPartiallySettledSoftWithdrawalDoesNotReserveTopUp() public {
+        uint256 balance = TOTAL / 2;
+        escrow.deposit{value: balance}();
+        escrow.requestSoftWithdraw(balance);
+        BajillionEscrow.CloseDeltas memory deltas = _debit(AMOUNT);
+        deltas.withdrawPayers = deltas.payers;
+        deltas.withdrawAmounts = new uint256[](1);
+        deltas.withdrawAmounts[0] = balance - AMOUNT;
+        vm.prank(OPERATOR);
+        escrow.closeEpoch(1, _leaf(ALICE, AMOUNT), MATRIX, AMOUNT, deltas, "");
+        require(escrow.claimableWithdrawals(address(this)) == balance - AMOUNT);
+        (uint256 pending,,) = escrow.softWithdrawals(address(this));
+        require(pending == 0);
+        escrow.deposit{value: AMOUNT}();
+        escrow.requestSoftWithdraw(AMOUNT);
+        (pending,,) = escrow.softWithdrawals(address(this));
+        require(pending == AMOUNT);
+    }
+
     function testForcedWithdrawalAfterDeadline() public {
         escrow.deposit{value: TOTAL / 2}();
         escrow.requestSoftWithdraw(1);

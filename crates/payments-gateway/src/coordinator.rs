@@ -222,16 +222,46 @@ impl Coordinator {
         if funding.forced_at != 0 {
             return Err(Error::Conflict("payer has a forced withdrawal pending"));
         }
-        let open_spend = checked_total(
+        Ok(funding
+            .balance
+            .saturating_sub(funding.soft_amount)
+            .saturating_sub(self.payer_open_spend(agent)?))
+    }
+
+    fn payer_open_spend(&self, agent: &str) -> Result<u64> {
+        checked_total(
             self.matrix
                 .iter()
                 .filter(|((id, _), _)| id == agent)
                 .map(|(_, (_, amount))| *amount),
-        )?;
-        Ok(funding
-            .balance
-            .saturating_sub(funding.soft_amount)
-            .saturating_sub(u64::try_from(open_spend).unwrap_or(u64::MAX)))
+        )
+        .map(|spend| u64::try_from(spend).unwrap_or(u64::MAX))
+    }
+
+    pub(crate) async fn soft_withdraw_amount(&self, agent: &str, requested: u64) -> Result<u64> {
+        let payer = self
+            .registry()
+            .agents
+            .get(agent)
+            .ok_or(Error::NotFound("agent"))?;
+        let funding = self
+            .settlement
+            .payer_escrow(payer.payer_address)
+            .await?
+            .ok_or(Error::Conflict(
+                "payer escrow unavailable; refresh and retry",
+            ))?;
+        let amount = requested.min(
+            funding
+                .balance
+                .saturating_sub(self.payer_open_spend(agent)?),
+        );
+        if amount == 0 {
+            return Err(Error::Conflict(
+                "no available payer escrow for soft withdrawal",
+            ));
+        }
+        Ok(amount)
     }
 
     pub(crate) fn swarm_payer_capacity(&self, agent: &str) -> u64 {
