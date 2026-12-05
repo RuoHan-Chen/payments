@@ -1,8 +1,9 @@
 import {
   AccountId, Client, PrivateKey, TopicCreateTransaction, TopicMessageSubmitTransaction, TransactionId,
 } from '@hashgraph/sdk';
+import { existsSync, realpathSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const mirror = 'https://testnet.mirrornode.hedera.com/api/v1';
 
@@ -103,7 +104,8 @@ async function main() {
   return await submit(topic, id, message, operator);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     console.log(JSON.stringify(await main()));
   } catch (error) {

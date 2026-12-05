@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { PrivateKey } from '@hashgraph/sdk';
 import { submit } from './hcs-submit.mjs';
 
@@ -56,4 +61,25 @@ test('does not query Mirror Node for a malformed journaled ID', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
   await assert.rejects(submit(topic, id + '?scheduled', message, payer), /Invalid journaled HCS transaction ID/);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('import is inert but executing the helper through a symlink runs main', t => {
+  const helper = new URL('./hcs-submit.mjs', import.meta.url);
+  const imported = spawnSync(process.execPath, [
+    '--input-type=module', '--eval', `await import(${JSON.stringify(helper.href)})`,
+    fileURLToPath(import.meta.url),
+  ], { encoding: 'utf8' });
+  assert.ifError(imported.error);
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(imported.stdout, '');
+  assert.equal(imported.stderr, '');
+
+  const directory = mkdtempSync(join(tmpdir(), 'bajillion-hcs-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const link = join(directory, 'hcs-submit.mjs');
+  symlinkSync(fileURLToPath(helper), link);
+  const executed = spawnSync(process.execPath, [link, 'invalid-operation'], { encoding: 'utf8' });
+  assert.ifError(executed.error);
+  assert.equal(executed.status, 1);
+  assert.match(executed.stderr, /HCS helper failed; no verified result/);
 });
