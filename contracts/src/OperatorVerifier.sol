@@ -13,10 +13,8 @@ contract OperatorVerifier is IValidityVerifier {
         operator = operator_;
     }
 
-    function verifyChallenge(address caller, uint64, bytes32, bytes calldata)
-        external view override returns (bool)
-    {
-        return caller == operator;
+    function verifyChallenge(address, uint64, bytes32, bytes calldata) external pure override returns (bool) {
+        return false;
     }
 
     function verifyClose(address caller, uint64, bytes32, bytes32, uint256, bytes32, bytes32, bytes calldata)
