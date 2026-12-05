@@ -105,7 +105,7 @@ function notice(message,error=false){$('notice').textContent=message;$('notice')
 async function json(url, options){const r=await fetch(url,options), data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data}
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await json('/api/state',{cache:'no-store'}), snapshot=JSON.stringify(s);if(snapshot!==lastSnapshot){render(s);lastSnapshot=snapshot}}finally{refreshing=false}}
 function setBusy(value){busy=value;document.querySelectorAll('.action').forEach(b=>b.disabled=value||b.dataset.unavailable==='true')}
-async function run(url,body,done){if(busy)return;setBusy(true);notice('Working…');try{const r=await json(url,{method:'POST',...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
+async function run(url,body,done){if(busy)return;setBusy(true);notice('Working…');try{const headers={'X-Bajillion-Control':'1'}, options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
 $('swarm').onsubmit=e=>{e.preventDefault();run('/api/simulate',{requests:Number($('count').value)},r=>r.paid+' paid crawls · '+r.elapsedMs.toFixed(1)+' ms total')};
 $('single').onsubmit=e=>{e.preventDefault();run('/api/crawl',{agentId:$('agent').value,publisherId:$('publisher').value,page:$('page').value},r=>{
 $('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Commonware Receipt::verify ✓':'Receipt unverified';

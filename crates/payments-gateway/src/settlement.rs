@@ -59,6 +59,9 @@ pub struct PublishedClose {
     pub tx_hash: String,
 }
 
+pub(crate) type CloseHistory = BTreeMap<u64, (Manifest, String)>;
+pub(crate) type Claims = BTreeMap<(u64, Address), String>;
+
 #[async_trait]
 pub trait SettlementAdapter: Send + Sync {
     async fn publish_close(&self, manifest: &Manifest) -> Result<String>;
@@ -68,6 +71,9 @@ pub trait SettlementAdapter: Send + Sync {
     async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>>;
     async fn escrow_balance(&self) -> Result<u64>;
     fn network_info(&self) -> &NetworkInfo;
+    fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
+        Ok(())
+    }
     fn is_mock(&self) -> bool {
         false
     }
@@ -90,8 +96,8 @@ impl AuditSink for NoopAuditSink {
 #[derive(Default)]
 struct MockChain {
     unallocated: u64,
-    closes: BTreeMap<u64, (Manifest, String)>,
-    claims: BTreeMap<(u64, Address), String>,
+    closes: CloseHistory,
+    claims: Claims,
 }
 
 #[derive(Clone)]
@@ -114,6 +120,24 @@ impl MockSettlementAdapter {
 
 #[async_trait]
 impl SettlementAdapter for MockSettlementAdapter {
+    fn restore_from_journal(&self, closes: &CloseHistory, claims: &Claims) -> Result<()> {
+        let mut chain = self.chain.lock().unwrap();
+        if chain.closes.is_empty() {
+            chain.unallocated =
+                closes
+                    .values()
+                    .try_fold(chain.unallocated, |balance, (manifest, _)| {
+                        u64::try_from(manifest.total_payout)
+                            .ok()
+                            .and_then(|amount| balance.checked_sub(amount))
+                            .ok_or(Error::Conflict("underfunded mock escrow in journal"))
+                    })?;
+            chain.closes.clone_from(closes);
+            chain.claims.clone_from(claims);
+        }
+        Ok(())
+    }
+
     fn is_mock(&self) -> bool {
         true
     }

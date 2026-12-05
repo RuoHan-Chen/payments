@@ -32,7 +32,7 @@ Use a funded **testnet-only** ECDSA account and deploy `OperatorVerifier` with i
 | `BAJILLION_CHAIN_ID` and `BAJILLION_RPC_URL` | Default to `296` and `https://testnet.hashio.io/api` |
 | `BAJILLION_JOURNAL` | A persistent path dedicated to this escrow and registry; keep the same keys, namespace, and publisher addresses on restart |
 
-Run `cargo run -p payments-gateway` and open port 3000 locally. The operator controls are loopback-only demo endpoints, not production authentication.
+Run `cargo run -p payments-gateway` and open port 3000 locally. The operator controls are loopback-only demo endpoints, not production authentication. If calling the control POST endpoints directly, send `X-Bajillion-Control: 1`; the dashboard sets it automatically.
 
 #### Verified Testnet deployment (chain ID 296)
 

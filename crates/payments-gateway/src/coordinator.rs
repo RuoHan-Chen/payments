@@ -3,7 +3,7 @@ use crate::{
     journal::{Accepted, Config, Event, Journal, Quote},
     merkle,
     registry::{key, key_bytes, Registry},
-    settlement::{AuditSink, PublishedClose, SettlementAdapter},
+    settlement::{AuditSink, Claims, CloseHistory, PublishedClose, SettlementAdapter},
     x402::{self, Authorization, PaymentResponse, QuoteDetails, ReceiptDetails, Requirements},
     Address, Error, Hash, Manifest, Payout, Result,
 };
@@ -29,7 +29,6 @@ use std::{
 };
 
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
-type Claims = BTreeMap<(u64, Address), String>;
 const QUOTE_LIFETIME: u64 = 60;
 
 #[derive(Default)]
@@ -54,7 +53,7 @@ pub struct Coordinator {
     checkpoint: CloseCheckpoint,
     pending_checkpoint: Option<CloseCheckpoint>,
     manifest: Option<Manifest>,
-    history: BTreeMap<u64, (Manifest, String)>,
+    history: CloseHistory,
     claims: Claims,
     quotes: BTreeMap<String, Quote>,
     used_quotes: BTreeSet<String>,
@@ -136,6 +135,8 @@ impl Coordinator {
             for event in events {
                 this.replay(event)?;
             }
+            this.settlement
+                .restore_from_journal(&this.history, &this.claims)?;
             if matches!(this.phase, Phase::Committed) {
                 this.open_next()?;
             }

@@ -216,6 +216,7 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
     let client = Client::new();
     let trace: Value = client
         .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
         .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"market-update"}))
         .send()
         .await
@@ -282,6 +283,102 @@ async fn restarted_operator_closes_like_the_original() {
     assert_eq!(restarted.epoch(), 2);
     let quote = restarted.quote("city-desk", "/page").unwrap();
     assert_eq!(quote.extra.epoch, 2);
+}
+
+#[tokio::test]
+async fn control_posts_require_the_dashboard_header() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let client = Client::new();
+    for route in ["/api/epochs/close", "/api/epochs/1/claim-batch"] {
+        assert_eq!(
+            client
+                .post(format!("{origin}{route}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let allowed = client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(
+        allowed.json::<Value>().await.unwrap()["status"],
+        "SKIPPED_EMPTY"
+    );
+    app.abort();
+}
+
+#[tokio::test]
+async fn restarted_mock_restores_committed_epochs_and_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.jsonl");
+    let info = NetworkInfo::new(31337, [1; 20]);
+    let fresh_mock = || Arc::new(MockSettlementAdapter::new(info.clone(), 1_000));
+    let mut original = coordinator(&path, fresh_mock());
+    let quote = original.quote("city-desk", "/page").unwrap();
+    original
+        .accept("city-desk", "/page", "<p>paid</p>", auth(quote, "a"))
+        .unwrap();
+    let (closed, close_hash) = original.close_epoch().await.unwrap().unwrap();
+    let hashes = original.claim(1, Some("city-desk")).await.unwrap();
+    drop(original);
+
+    let mock = fresh_mock();
+    let mut restarted = coordinator(&path, mock.clone());
+    restarted.recover().await.unwrap();
+    assert_eq!(restarted.epoch(), 2);
+    assert_eq!(mock.escrow_balance().await.unwrap(), 990);
+    assert_eq!(
+        mock.query_epoch_root(1).await.unwrap().unwrap().tx_hash,
+        close_hash
+    );
+    assert_eq!(
+        mock.query_claim(1, closed.payouts[0].publisher)
+            .await
+            .unwrap()
+            .unwrap(),
+        hashes[0]
+    );
+    let (origin, app) = serve(restarted).await;
+    let client = Client::new();
+    let accepted: Value = client
+        .post(format!("{origin}/api/simulate"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"requests":1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(accepted["paid"], 1);
+    let committed: Value = client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", "1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(committed["epoch"], 2);
+    assert_eq!(committed["status"], "ROOT_COMMITTED");
+    app.abort();
 }
 
 struct Anvil(Child);
@@ -426,6 +523,7 @@ async fn anvil_publish_and_claim() {
     let (origin, app) = serve(coordinator(&path, settlement.clone())).await;
     let first: Value = client
         .post(format!("{origin}/api/simulate"))
+        .header("X-Bajillion-Control", "1")
         .json(&json!({"requests":50}))
         .send()
         .await
@@ -438,6 +536,7 @@ async fn anvil_publish_and_claim() {
     assert_eq!(first["paid"], 50);
     let close: Value = client
         .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", "1")
         .send()
         .await
         .unwrap()
@@ -473,6 +572,7 @@ async fn anvil_publish_and_claim() {
     let single = format!("{origin}/api/epochs/1/claim");
     let claim = client
         .post(&single)
+        .header("X-Bajillion-Control", "1")
         .json(&json!({"publisherId":PUBLISHERS[0]}))
         .send()
         .await
@@ -484,6 +584,7 @@ async fn anvil_publish_and_claim() {
     );
     let duplicate = client
         .post(&single)
+        .header("X-Bajillion-Control", "1")
         .json(&json!({"publisherId":PUBLISHERS[0]}))
         .send()
         .await
@@ -496,6 +597,7 @@ async fn anvil_publish_and_claim() {
     }
     let batch = client
         .post(format!("{origin}/api/epochs/1/claim-batch"))
+        .header("X-Bajillion-Control", "1")
         .send()
         .await
         .unwrap();

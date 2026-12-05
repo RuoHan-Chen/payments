@@ -6,8 +6,9 @@ use crate::{
     Error, Result,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -87,16 +88,28 @@ impl App {
 
 pub fn router(app: App) -> Router {
     Router::new()
-        .route("/", get(index))
-        .route("/crawl/{publisher}/{page}", get(crawl))
-        .route("/api/state", get(state))
         .route("/api/simulate", post(simulate))
         .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
+        .route_layer(middleware::from_fn(require_control_header))
+        .route("/", get(index))
+        .route("/crawl/{publisher}/{page}", get(crawl))
+        .route("/api/state", get(state))
         .layer(DefaultBodyLimit::max(2_048))
         .with_state(app)
+}
+
+async fn require_control_header(request: Request, next: Next) -> Response {
+    if request.headers().get("x-bajillion-control") != Some(&HeaderValue::from_static("1")) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"demo controls require X-Bajillion-Control: 1"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 impl IntoResponse for Error {

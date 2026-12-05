@@ -84,6 +84,12 @@ Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. Af
 - `POST /api/epochs/1/claim-batch` failed twice with `eth_sendRawTransaction: RPC HTTP error`. Direct Foundry submission returned HTTP 400, `Insufficient funds for transfer`. The four-claim gas estimate was 2790673 and the gas price was 1940000000000 weibars: about 5.41 HBAR estimated before the gateway's 20% margin (about 6.50 HBAR with it), versus a signer balance of 3.23 HBAR. The escrow still reserves all 250 tinybars owed to those publishers. Next: top up the signer to at least 7 HBAR at those gas prices and verify a four-event batch through the existing API.
 - Epoch 2 is open with five accepted crawls. The running gateway journal and receipt evidence are under `/home/ubuntu/bajillion-hedera.TovHlt4o` rather than an OS temporary directory. Mirror Node verified all five successful transactions; HashScan returned HTTP 404 for both transaction pages checked and its Testnet start page from this environment. No protocol or benchmark code changed in this deployment.
 
+## Hedera Gateway Milestone 1 — PR #37 review
+
+- The mock adapter reconstructs committed epochs, claims, and unallocated funds from the journal when it starts with an empty chain; real EVM recovery still queries the chain.
+- Control POSTs require `X-Bajillion-Control: 1` so ordinary browser cross-origin form submissions cannot invoke them. No CORS permissions are granted; the header is not operator authentication.
+- Remaining decision: choose how live escrow backing reaches admission without adding a chain RPC to each off-chain approval. The current gateway checks agent budgets but can admit more than the pool backs; the contract rejects underfunded closes, and a top-up allows the frozen epoch to be retried.
+
 ## Current Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.
