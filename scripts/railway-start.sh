@@ -14,6 +14,10 @@ if [[ ! -d "$data_dir" || ! -w "$data_dir" ]]; then
     echo "Mount a writable persistent volume at $data_dir" >&2
     exit 1
 fi
+if [[ ${BAJILLION_ALLOW_EPHEMERAL_DATA:-0} != 1 ]] && ! mountpoint -q -- "$data_dir"; then
+    echo "Data directory must be a mounted volume: $data_dir" >&2
+    exit 1
+fi
 if [[ -z ${BAJILLION_PUBLIC_ORIGIN:-} ]]; then
     : "${RAILWAY_PUBLIC_DOMAIN:?generate a public Railway domain or set BAJILLION_PUBLIC_ORIGIN}"
     export BAJILLION_PUBLIC_ORIGIN="https://$RAILWAY_PUBLIC_DOMAIN"
