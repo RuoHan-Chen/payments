@@ -1,0 +1,532 @@
+use commonware_codec::{Copying, Decode, Encode};
+use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
+use payments_client::{Map, Namespace, SignedRequest};
+use payments_gateway::{
+    coordinator::{Coordinator, PaymentReceipt},
+    display_hex,
+    http::{router, App},
+    merkle::keccak,
+    parse_hex,
+    registry::{key, key_bytes, Agent, Publisher, Registry},
+    settlement::{
+        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, SettlementAdapter,
+    },
+    x402::{self, Authorization, Challenge, Payload, PaymentResponse},
+    Address,
+};
+use reqwest::{Client, StatusCode};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+const NAMESPACE: &[u8] = b"bajillion-gateway-integration";
+const PUBLISHERS: [&str; 5] = [
+    "city-desk",
+    "field-notes",
+    "market-wire",
+    "science-review",
+    "tech-brief",
+];
+
+fn operator() -> PrivateKey {
+    PrivateKey::from_seed(167)
+}
+fn agent() -> PrivateKey {
+    PrivateKey::from_seed(89)
+}
+
+fn registry() -> Registry {
+    let agents = BTreeMap::from([(
+        "agent".into(),
+        Agent {
+            name: "Test agent".into(),
+            public_key: key_bytes(&agent().public_key()),
+            budget_tinybars: 10_000,
+        },
+    )]);
+    let publishers = PUBLISHERS
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let mut payout = [0; 20];
+            payout[18] = 5;
+            payout[19] = i as u8;
+            (
+                (*id).into(),
+                Publisher {
+                    name: id.to_string(),
+                    domain: format!("{id}.example"),
+                    price_tinybars: 10 + i as u64,
+                    public_key: key_bytes(&PrivateKey::from_seed(i as u64 + 101).public_key()),
+                    payout,
+                },
+            )
+        })
+        .collect();
+    Registry { agents, publishers }
+}
+
+fn coordinator(path: &Path, settlement: Arc<dyn SettlementAdapter>) -> Coordinator {
+    Coordinator::open(
+        path,
+        registry(),
+        operator(),
+        NAMESPACE,
+        settlement,
+        Arc::new(NoopAuditSink),
+    )
+    .unwrap()
+}
+
+async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap();
+    (
+        origin,
+        tokio::spawn(async move {
+            axum::serve(listener, router(app)).await.unwrap();
+        }),
+    )
+}
+
+fn auth(accepted: x402::Requirements, id: &str) -> Authorization {
+    let payee = key(&registry().publishers[&accepted.extra.publisher_id].public_key).unwrap();
+    let batch = Map::new([(payee, accepted.amount.parse().unwrap())]).unwrap();
+    let request = SignedRequest::states::<Sha256>(
+        accepted.extra.epoch,
+        agent().public_key(),
+        batch,
+        None,
+        &Map::empty().root::<Sha256>(),
+    )
+    .unwrap()
+    .sign(&agent(), &Namespace::new(NAMESPACE));
+    Authorization {
+        x402_version: 2,
+        payload: Payload {
+            quote_id: accepted.extra.quote_id.clone(),
+            idempotency_key: id.into(),
+            agent_id: "agent".into(),
+            request_b64: x402::base64(request.encode()),
+        },
+        accepted,
+    }
+}
+
+#[tokio::test]
+async fn retried_requests_once() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.jsonl");
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&path, mock.clone())).await;
+    let client = Client::new();
+    let path_suffix = "/crawl/city-desk/article-1";
+    let url = format!("{origin}{path_suffix}");
+    let challenge = client.get(&url).send().await.unwrap();
+    assert_eq!(challenge.status(), StatusCode::PAYMENT_REQUIRED);
+    let challenge: Challenge =
+        x402::decode(challenge.headers()[x402::REQUIRED].to_str().unwrap()).unwrap();
+    assert_eq!(challenge.x402_version, 2);
+    let authorization = auth(challenge.accepts[0].clone(), "test-id");
+    let header = x402::encode(&authorization).unwrap();
+    let first = client
+        .get(&url)
+        .header(x402::SIGNATURE, &header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let receipt_header = first.headers()[x402::RESPONSE].clone();
+    let first_body = first.text().await.unwrap();
+    let payment: PaymentResponse = x402::decode(receipt_header.to_str().unwrap()).unwrap();
+    assert!(payment.success && payment.transaction.is_empty() && !payment.commitment_id.is_empty());
+    let bytes = x402::unbase64(&payment.extra.receipt_b64, 2_048).unwrap();
+    let receipt = PaymentReceipt::decode_cfg(Copying(&bytes), &()).unwrap();
+    assert!(receipt.verify::<Sha256>(&Namespace::new(NAMESPACE), &operator().public_key()));
+    assert_eq!(receipt.amount, 10);
+    assert_eq!(
+        payment.extra.acknowledgement_b64,
+        x402::base64(receipt.acknowledgement.encode())
+    );
+
+    let duplicate = client
+        .get(&url)
+        .header(x402::SIGNATURE, &header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::OK);
+    assert_eq!(duplicate.headers()[x402::RESPONSE], receipt_header);
+    assert_eq!(duplicate.text().await.unwrap(), first_body);
+    let conflict = client
+        .get(format!("{origin}/crawl/city-desk/different"))
+        .header(x402::SIGNATURE, &header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    app.abort();
+    let _ = app.await;
+
+    let (origin, app) = serve(coordinator(&path, mock)).await;
+    let duplicate = client
+        .get(format!("{origin}{path_suffix}"))
+        .header(x402::SIGNATURE, &header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.headers()[x402::RESPONSE], receipt_header);
+    assert_eq!(duplicate.text().await.unwrap(), first_body);
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["stats"]["accepted"], 1);
+    assert_eq!(state["agents"][0]["remainingTinybars"], "9990");
+    app.abort();
+}
+
+#[tokio::test]
+async fn interactive_crawl_exposes_verified_inspection_and_state() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let client = Client::new();
+    let trace: Value = client
+        .post(format!("{origin}/api/crawl"))
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"market-update"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trace["path"], "/crawl/city-desk/market-update");
+    assert_eq!(trace["paymentRequired"]["x402Version"], 2);
+    assert_eq!(
+        trace["paymentSignature"]["payload"]["quoteId"],
+        trace["paymentRequired"]["accepts"][0]["extra"]["quoteId"]
+    );
+    assert_eq!(trace["receiptVerified"], true);
+    assert_eq!(trace["receipt"]["cumulativeAmount"], "10");
+    assert!(trace["paymentResponse"]["extra"]["acknowledgementB64"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        state["recent_crawls"][0]["paymentResponse"],
+        trace["paymentResponse"]
+    );
+    assert_eq!(state["stats"]["epochAccruedTinybars"], "10");
+    assert_eq!(state["matrix"][0]["count"], 1);
+    assert_eq!(state["escrow_balance_tinybars"], "1000");
+    assert_eq!(state["chain_id"], 31337);
+    assert_eq!(state["settlement_mode"], "mock");
+    assert!(state["avg_approval_ms"]
+        .as_f64()
+        .is_some_and(|ms| ms >= 0.0));
+    app.abort();
+}
+
+#[tokio::test]
+async fn restarted_operator_closes_like_the_original() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("first.jsonl");
+    let other = root.path().join("second.jsonl");
+    let info = NetworkInfo::new(31337, [1; 20]);
+    let mut original = coordinator(
+        &path,
+        Arc::new(MockSettlementAdapter::new(info.clone(), 1_000)),
+    );
+    assert!(original.close_epoch().await.unwrap().is_none());
+    let quote = original.quote("city-desk", "/page").unwrap();
+    original
+        .accept("city-desk", "/page", "<p>paid</p>", auth(quote, "a"))
+        .unwrap();
+    std::fs::copy(&path, &other).unwrap();
+    let expected = original.close_epoch().await.unwrap().unwrap();
+    let mut restarted = coordinator(&other, Arc::new(MockSettlementAdapter::new(info, 1_000)));
+    restarted.recover().await.unwrap();
+    assert_eq!(restarted.close_epoch().await.unwrap().unwrap(), expected);
+    assert_eq!(restarted.epoch(), 2);
+    let quote = restarted.quote("city-desk", "/page").unwrap();
+    assert_eq!(quote.extra.epoch, 2);
+}
+
+struct Anvil(Child);
+impl Drop for Anvil {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn rpc(client: &Client, url: &str, method: &str, params: Value) -> Value {
+    let body: Value = client
+        .post(url)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(body.get("error").is_none(), "{method}: {body}");
+    body["result"].clone()
+}
+
+async fn deploy(
+    client: &Client,
+    url: &str,
+    from: &str,
+    output: &Path,
+    contract: &str,
+    constructor: Address,
+) -> Address {
+    let artifact: Value = serde_json::from_slice(
+        &std::fs::read(output.join(format!("{contract}.sol/{contract}.json"))).unwrap(),
+    )
+    .unwrap();
+    let code = artifact["bytecode"]["object"].as_str().unwrap();
+    let data = format!("{code}{:0>64}", hex::encode(constructor));
+    let hash = rpc(
+        client,
+        url,
+        "eth_sendTransaction",
+        json!([{"from":from,"data":data,"gas":"0x5b8d80"}]),
+    )
+    .await;
+    for _ in 0..80 {
+        let receipt = rpc(client, url, "eth_getTransactionReceipt", json!([hash])).await;
+        if !receipt.is_null() {
+            assert_eq!(receipt["status"], "0x1", "{contract}: {receipt}");
+            return parse_hex(receipt["contractAddress"].as_str().unwrap()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{contract} deployment receipt not available: {hash}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_publish_and_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("out");
+    let cache = temp.path().join("cache");
+    let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+    let forge = Command::new("forge")
+        .current_dir(&contracts)
+        .args(["build", "--out"])
+        .arg(&out)
+        .arg("--cache-path")
+        .arg(&cache)
+        .output()
+        .expect("install Foundry forge");
+    assert!(
+        forge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forge.stderr)
+    );
+
+    let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = bind.local_addr().unwrap().port().to_string();
+    drop(bind);
+    let _anvil = Anvil(
+        Command::new("anvil")
+            .args(["--host", "127.0.0.1", "--port", &port])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("install Foundry anvil"),
+    );
+    let url = format!("http://127.0.0.1:{port}");
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let mut started = false;
+    for _ in 0..80 {
+        if client
+            .post(&url)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(started, "anvil did not start");
+    let accounts = rpc(&client, &url, "eth_accounts", json!([])).await;
+    let deployer = accounts[0].as_str().unwrap();
+    let signing_key = rand::random::<[u8; 32]>();
+    let signing = secp256k1::SecretKey::from_slice(&signing_key).unwrap();
+    let pk = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &signing)
+        .serialize_uncompressed();
+    let evm_operator: Address = keccak(&pk[1..])[12..].try_into().unwrap();
+    rpc(
+        &client,
+        &url,
+        "anvil_setBalance",
+        json!([display_hex(&evm_operator), "0x21e19e0c9bab2400000"]),
+    )
+    .await;
+
+    let verifier = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "OperatorVerifier",
+        evm_operator,
+    )
+    .await;
+    let escrow = deploy(&client, &url, deployer, &out, "BajillionEscrow", verifier).await;
+    let settlement = Arc::new(
+        EvmMerkleSettlement::connect(url, NetworkInfo::new(31337, escrow), signing_key)
+            .await
+            .unwrap(),
+    );
+    settlement.deposit(100_000_000).await.unwrap();
+    assert_eq!(settlement.escrow_balance().await.unwrap(), 100_000_000);
+    let path = temp.path().join("journal.jsonl");
+    let (origin, app) = serve(coordinator(&path, settlement.clone())).await;
+    let first: Value = client
+        .post(format!("{origin}/api/simulate"))
+        .json(&json!({"requests":50}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["paid"], 50);
+    let close: Value = client
+        .post(format!("{origin}/api/epochs/close"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(close["status"], "ROOT_COMMITTED");
+    assert_eq!(close["totalPayout"], "600");
+    let onchain = settlement.query_epoch_root(1).await.unwrap().unwrap();
+    assert_eq!(close["txHash"], onchain.tx_hash);
+    assert_eq!(display_hex(&onchain.claim_root), close["claimRoot"]);
+
+    app.abort();
+    let _ = app.await;
+    let before_commit = temp.path().join("before-commit.jsonl");
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let events: Vec<_> = journal
+        .lines()
+        .take_while(|line| !line.contains("\"event\":\"ROOT_COMMITTED\""))
+        .collect();
+    assert!(events.last().unwrap().contains("\"event\":\"SUBMITTED\""));
+    std::fs::write(&before_commit, format!("{}\n", events.join("\n"))).unwrap();
+    let mut restarted = coordinator(&before_commit, settlement.clone());
+    restarted.recover().await.unwrap();
+    assert_eq!(restarted.epoch(), 2);
+    assert_eq!(restarted.state()["history"][0]["txHash"], onchain.tx_hash);
+    let (origin, app) = serve(restarted).await;
+
+    let first = registry().publishers[PUBLISHERS[0]].payout;
+    let before = settlement.account_balance(first).await.unwrap();
+    let single = format!("{origin}/api/epochs/1/claim");
+    let claim = client
+        .post(&single)
+        .json(&json!({"publisherId":PUBLISHERS[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    assert_eq!(
+        settlement.account_balance(first).await.unwrap(),
+        before + 100
+    );
+    let duplicate = client
+        .post(&single)
+        .json(&json!({"publisherId":PUBLISHERS[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    let mut before = BTreeMap::new();
+    for id in &PUBLISHERS[1..] {
+        let publisher = registry().publishers[*id].payout;
+        before.insert(*id, settlement.account_balance(publisher).await.unwrap());
+    }
+    let batch = client
+        .post(format!("{origin}/api/epochs/1/claim-batch"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(batch.status(), StatusCode::OK);
+    for id in &PUBLISHERS[1..] {
+        let publisher = registry().publishers[*id].clone();
+        assert_eq!(
+            settlement.account_balance(publisher.payout).await.unwrap(),
+            before[id] + 10 * publisher.price_tinybars
+        );
+    }
+    let journal = std::fs::read_to_string(&path).unwrap();
+    let manifest = journal
+        .lines()
+        .map(|line| serde_json::from_str::<payments_gateway::journal::Event>(line).unwrap())
+        .find_map(|ev| match ev {
+            payments_gateway::journal::Event::Validated { manifest } => Some(manifest),
+            _ => None,
+        })
+        .unwrap();
+    let duplicate = settlement
+        .claim_payout(
+            1,
+            manifest
+                .payouts
+                .iter()
+                .find(|p| p.publisher == first)
+                .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(duplicate.to_string().contains("reverted"), "{duplicate}");
+    app.abort();
+}

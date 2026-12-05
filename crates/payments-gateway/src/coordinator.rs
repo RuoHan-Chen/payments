@@ -1,0 +1,804 @@
+use crate::{
+    display_hex,
+    journal::{Accepted, Config, Event, Journal, Quote},
+    merkle,
+    registry::{key, key_bytes, Registry},
+    settlement::{AuditSink, PublishedClose, SettlementAdapter},
+    x402::{self, Authorization, PaymentResponse, QuoteDetails, ReceiptDetails, Requirements},
+    Address, Error, Hash, Manifest, Payout, Result,
+};
+use commonware_clearing::bajillion::{Receipt, Row};
+use commonware_codec::{Copying, Decode, Encode};
+use commonware_cryptography::{
+    ed25519::{PrivateKey, PublicKey},
+    sha256::Digest,
+    Sha256, Signer,
+};
+use payments_client::{Namespace, FIRST_EPOCH};
+use payments_commonware::approval::{
+    admit_and_countersign, assemble_close, check_close, genesis_checkpoint, request_matches,
+    verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedRequest,
+};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256 as Hash256};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
+type Claims = BTreeMap<(u64, Address), String>;
+const QUOTE_LIFETIME: u64 = 60;
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Open,
+    Frozen,
+    Validated,
+    Submitted,
+    Committed,
+}
+
+pub struct Coordinator {
+    journal: Journal,
+    config: Config,
+    operator: PrivateKey,
+    namespace: Namespace,
+    settlement: Arc<dyn SettlementAdapter>,
+    audit: Arc<dyn AuditSink>,
+    epoch: u64,
+    phase: Phase,
+    checkpoint: CloseCheckpoint,
+    pending_checkpoint: Option<CloseCheckpoint>,
+    manifest: Option<Manifest>,
+    history: BTreeMap<u64, (Manifest, String)>,
+    claims: Claims,
+    quotes: BTreeMap<String, Quote>,
+    used_quotes: BTreeSet<String>,
+    accepted: BTreeMap<String, Accepted>,
+    senders: BTreeMap<PublicKey, Approved>,
+    spent: BTreeMap<String, u64>,
+    matrix: BTreeMap<(String, String), (u64, u64)>,
+    recent_crawls: VecDeque<Value>,
+    approval_latency: Duration,
+    measured_approvals: u64,
+    settled_crawls: u64,
+}
+
+impl Coordinator {
+    pub fn open(
+        path: &Path,
+        registry: Registry,
+        operator: PrivateKey,
+        namespace: &[u8],
+        settlement: Arc<dyn SettlementAdapter>,
+        audit: Arc<dyn AuditSink>,
+    ) -> Result<Self> {
+        registry.validate()?;
+        if namespace.is_empty() || namespace == payments_client::NAMESPACE_BYTES {
+            return Err(Error::Invalid("use a dedicated gateway namespace"));
+        }
+        if operator.public_key()
+            == PrivateKey::from_seed(payments_client::OPERATOR_SEED).public_key()
+        {
+            return Err(Error::Invalid("the benchmark operator key is not allowed"));
+        }
+        let (journal, events) = Journal::open(path)?;
+        let network = settlement.network_info();
+        let config = Config {
+            registry,
+            operator: key_bytes(&operator.public_key()),
+            namespace_hash: digest(namespace),
+            chain_id: network.chain_id,
+            escrow: network.escrow,
+        };
+        let mut this = Self {
+            journal,
+            config,
+            operator,
+            namespace: Namespace::new(namespace),
+            settlement,
+            audit,
+            epoch: FIRST_EPOCH,
+            phase: Phase::Open,
+            checkpoint: genesis_checkpoint(),
+            pending_checkpoint: None,
+            manifest: None,
+            history: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            quotes: BTreeMap::new(),
+            used_quotes: BTreeSet::new(),
+            accepted: BTreeMap::new(),
+            senders: BTreeMap::new(),
+            spent: BTreeMap::new(),
+            matrix: BTreeMap::new(),
+            recent_crawls: VecDeque::new(),
+            approval_latency: Duration::ZERO,
+            measured_approvals: 0,
+            settled_crawls: 0,
+        };
+        if events.is_empty() {
+            this.journal.append(&Event::Open {
+                epoch: this.epoch,
+                config: this.config.clone(),
+            })?;
+        } else {
+            let mut events = events.into_iter();
+            if !matches!(events.next(), Some(Event::Open { epoch: FIRST_EPOCH, config }) if config == this.config)
+            {
+                return Err(Error::Conflict(
+                    "journal configuration does not match registry, operator, namespace or chain",
+                ));
+            }
+            for event in events {
+                this.replay(event)?;
+            }
+            if matches!(this.phase, Phase::Committed) {
+                this.open_next()?;
+            }
+        }
+        Ok(this)
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.config.registry
+    }
+    pub fn operator_key(&self) -> PublicKey {
+        self.operator.public_key()
+    }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn sender_anchor(&self, payer: &PublicKey) -> (Option<(SenderState, Map)>, Digest) {
+        let latest = self
+            .senders
+            .get(payer)
+            .map(|p| (p.state.clone(), p.payments.clone()));
+        let previous = self
+            .checkpoint
+            .matrix
+            .payments_root(payer)
+            .unwrap_or_else(|| Map::empty().root::<Sha256>());
+        (latest, previous)
+    }
+
+    pub fn quote(&mut self, publisher: &str, page: &str) -> Result<Requirements> {
+        if !matches!(self.phase, Phase::Open) {
+            return Err(Error::Conflict("epoch admissions are frozen"));
+        }
+        let p = self
+            .registry()
+            .publishers
+            .get(publisher)
+            .ok_or(Error::NotFound("publisher"))?;
+        let quote_id = hex::encode(rand::random::<[u8; 16]>());
+        let accepted = Requirements {
+            scheme: x402::SCHEME.into(),
+            network: x402::NETWORK.into(),
+            asset: "0.0.0".into(),
+            amount: p.price_tinybars.to_string(),
+            pay_to: display_hex(&p.payout),
+            max_timeout_seconds: QUOTE_LIFETIME,
+            extra: QuoteDetails {
+                binding: x402::BINDING.into(),
+                quote_id: quote_id.clone(),
+                epoch: self.epoch,
+                expires_at: now() + QUOTE_LIFETIME,
+                publisher_id: publisher.into(),
+            },
+        };
+        let quote = Quote {
+            accepted: accepted.clone(),
+            page: page.into(),
+        };
+        self.journal.append(&Event::Quoted(quote.clone()))?;
+        self.quotes.insert(quote_id, quote);
+        Ok(accepted)
+    }
+
+    pub fn accept(
+        &mut self,
+        publisher: &str,
+        page_path: &str,
+        page_html: &str,
+        auth: Authorization,
+    ) -> Result<Accepted> {
+        let approval_start = Instant::now();
+        let payload = &auth.payload;
+        if auth.x402_version != 2
+            || payload.idempotency_key.is_empty()
+            || payload.idempotency_key.len() > 128
+        {
+            return Err(Error::Invalid("bad x402 version or idempotency key"));
+        }
+        let fingerprint = digest(&serde_json::to_vec(&(publisher, page_path, &auth))?);
+        if let Some(prior) = self.accepted.get(&payload.idempotency_key) {
+            return if prior.fingerprint == fingerprint {
+                Ok(prior.clone())
+            } else {
+                Err(Error::Conflict(
+                    "idempotency key was already used for a different request",
+                ))
+            };
+        }
+        if !matches!(self.phase, Phase::Open) {
+            return Err(Error::Conflict("epoch admissions are frozen"));
+        }
+        let quote = self
+            .quotes
+            .get(&payload.quote_id)
+            .ok_or(Error::Invalid("unknown quote"))?;
+        if auth.accepted != quote.accepted
+            || publisher != quote.accepted.extra.publisher_id
+            || page_path != quote.page
+            || self.epoch != quote.accepted.extra.epoch
+            || quote.accepted.extra.expires_at <= now()
+            || self.used_quotes.contains(&payload.quote_id)
+        {
+            return Err(Error::Invalid(
+                "quote does not match the page or is expired or used",
+            ));
+        }
+        let (publisher_info, amount) = self
+            .registry()
+            .publishers
+            .get(publisher)
+            .map(|p| (p, p.price_tinybars))
+            .ok_or(Error::NotFound("publisher"))?;
+        let approved = self.approve(&payload.agent_id, publisher, amount, &payload.request_b64)?;
+        let receipt = Receipt::issue::<Sha256>(
+            &approved.state,
+            &approved.signature,
+            &approved.acknowledgement,
+            &approved.payments,
+            [key(&publisher_info.public_key)?],
+        )
+        .and_then(|mut receipts| receipts.pop())
+        .ok_or(Error::Conflict("could not issue receipt"))?;
+        if !receipt.verify::<Sha256>(&self.namespace, &self.operator_key()) {
+            return Err(Error::Conflict("receipt verification failed"));
+        }
+        let receipt_b64 = x402::base64(receipt.encode());
+        let commitment_id = display_hex(&digest(&serde_json::to_vec(&(
+            &payload.idempotency_key,
+            self.epoch,
+            &receipt_b64,
+        ))?));
+        let payment_response = x402::encode(&PaymentResponse {
+            success: true,
+            commitment_id,
+            transaction: String::new(),
+            network: x402::NETWORK.into(),
+            extra: ReceiptDetails {
+                binding: x402::BINDING.into(),
+                epoch: self.epoch,
+                receipt_b64: receipt_b64.clone(),
+                acknowledgement_b64: x402::base64(approved.acknowledgement.encode()),
+                cumulative_amount: receipt.amount.to_string(),
+            },
+        })?;
+        let record = Accepted {
+            key: payload.idempotency_key.clone(),
+            quote_id: payload.quote_id.clone(),
+            fingerprint,
+            agent: payload.agent_id.clone(),
+            publisher: publisher.into(),
+            amount,
+            request_b64: payload.request_b64.clone(),
+            receipt_b64,
+            payment_response,
+            page: page_html.into(),
+        };
+        self.journal.append(&Event::Accepted(record.clone()))?;
+        self.approval_latency += approval_start.elapsed();
+        self.measured_approvals += 1;
+        self.record(record.clone(), approved);
+        Ok(record)
+    }
+
+    fn approve(
+        &self,
+        agent: &str,
+        publisher: &str,
+        amount: u64,
+        encoded: &str,
+    ) -> Result<Approved> {
+        let agent_info = self
+            .registry()
+            .agents
+            .get(agent)
+            .ok_or(Error::NotFound("agent"))?;
+        let publisher = self
+            .registry()
+            .publishers
+            .get(publisher)
+            .ok_or(Error::NotFound("publisher"))?;
+        let payer = key(&agent_info.public_key)?;
+        let payee = key(&publisher.public_key)?;
+        let spent = self.spent.get(agent).copied().unwrap_or_default();
+        if amount == 0 || amount > agent_info.budget_tinybars - spent {
+            return Err(Error::Conflict("agent budget exhausted"));
+        }
+        let bytes = x402::unbase64(encoded, x402::MAX_REQUEST)?;
+        let req = SignedRequest::decode_cfg(Copying(&bytes), &1)
+            .map_err(|_| Error::Invalid("invalid Commonware request"))?;
+        if req.epoch != self.epoch || !request_matches(&req, &payer, &payee, amount) {
+            return Err(Error::Invalid(
+                "signed epoch, payer, publisher or amount does not match the quote",
+            ));
+        }
+        let verified = verify_request(&req, &self.namespace, self.epoch)
+            .ok_or(Error::Invalid("invalid sender signature"))?;
+        let previous = self
+            .checkpoint
+            .matrix
+            .payments_root(&payer)
+            .unwrap_or_else(|| Map::empty().root::<Sha256>());
+        let latest = self.senders.get(&payer).map(|a| (&a.state, &a.payments));
+        admit_and_countersign(verified, latest, &previous, &self.operator, &self.namespace).ok_or(
+            Error::Conflict("signed request is stale or already accepted"),
+        )
+    }
+
+    fn record(&mut self, record: Accepted, approved: Approved) {
+        if let (Some(quote), Ok(response)) = (
+            self.quotes.get(&record.quote_id),
+            x402::decode::<PaymentResponse>(&record.payment_response),
+        ) {
+            if self.recent_crawls.len() == 10 {
+                self.recent_crawls.pop_back();
+            }
+            self.recent_crawls.push_front(json!({
+                "agentId":record.agent,"publisherId":record.publisher,"path":quote.page,
+                "paymentRequired":{"x402Version":2,"accepts":[quote.accepted]},
+                "paymentResponse":response,
+            }));
+        }
+        *self.spent.entry(record.agent.clone()).or_default() += record.amount;
+        let cell = self
+            .matrix
+            .entry((record.agent.clone(), record.publisher.clone()))
+            .or_default();
+        cell.0 += 1;
+        cell.1 += record.amount;
+        self.senders
+            .insert(approved.state.account.clone(), approved);
+        self.used_quotes.insert(record.quote_id.clone());
+        self.accepted.insert(record.key.clone(), record);
+    }
+
+    fn freeze(&mut self) -> Result<()> {
+        self.journal.append(&Event::Frozen { epoch: self.epoch })?;
+        self.phase = Phase::Frozen;
+        Ok(())
+    }
+
+    fn build_close(&self) -> Result<(Manifest, CloseCheckpoint)> {
+        let rows = self
+            .senders
+            .values()
+            .map(|approved| Row {
+                account: approved.state.account.clone(),
+                payments: approved.payments.clone(),
+                signature: approved.signature.clone(),
+            })
+            .collect();
+        let signed = assemble_close(self.epoch, rows, &self.operator, &self.namespace)
+            .map_err(|_| Error::Conflict("Commonware close assembly failed"))?
+            .close;
+        let next = check_close(
+            &signed,
+            &self.namespace,
+            &self.operator_key(),
+            &self.checkpoint,
+        )
+        .ok_or(Error::Conflict("Commonware close validation failed"))?;
+        let registry = self.registry();
+        let agents: BTreeMap<_, _> = registry
+            .agents
+            .iter()
+            .map(|(id, a)| (a.public_key, id))
+            .collect();
+        let publishers: BTreeMap<_, _> = registry
+            .publishers
+            .iter()
+            .map(|(id, p)| (p.public_key, (id, p.payout)))
+            .collect();
+        let mut totals = BTreeMap::<Address, u64>::new();
+        let mut pairs = BTreeMap::new();
+        for row in signed.rows() {
+            let agent = agents
+                .get(&key_bytes(&row.account))
+                .ok_or(Error::Conflict("unknown close payer"))?;
+            for (key, amount) in row.payments.iter() {
+                let (publisher, addr) = publishers
+                    .get(&key_bytes(key))
+                    .ok_or(Error::Conflict("unknown close payee"))?;
+                let total = totals.entry(*addr).or_default();
+                *total = total
+                    .checked_add(amount)
+                    .ok_or(Error::Conflict("publisher payout overflow"))?;
+                pairs.insert(((*agent).clone(), (*publisher).clone()), amount);
+            }
+        }
+        if pairs.len() != self.matrix.len()
+            || self
+                .matrix
+                .iter()
+                .any(|(pair, (_, amount))| pairs.get(pair) != Some(amount))
+        {
+            return Err(Error::Conflict(
+                "signed close does not match the journaled payments",
+            ));
+        }
+        let payer_debits = checked_total(self.matrix.values().map(|(_, amount)| *amount))?;
+        let total_payout = checked_total(totals.values().copied())?;
+        if payer_debits != total_payout {
+            return Err(Error::Conflict(
+                "publisher credits do not equal payer debits",
+            ));
+        }
+        let leaves: Vec<_> = totals
+            .iter()
+            .map(|(address, amount)| {
+                merkle::leaf(
+                    self.config.chain_id,
+                    self.config.escrow,
+                    self.epoch,
+                    *address,
+                    *amount,
+                )
+            })
+            .collect();
+        let (claim_root, proofs) = merkle::tree(&leaves).ok_or(Error::Conflict("empty close"))?;
+        let payouts = totals
+            .into_iter()
+            .zip(proofs)
+            .map(|((publisher, amount_tinybars), proof)| Payout {
+                publisher,
+                amount_tinybars,
+                proof,
+            })
+            .collect();
+        Ok((
+            Manifest {
+                epoch: self.epoch,
+                matrix_root: next.summary.matrix.as_ref().try_into().unwrap(),
+                claim_root,
+                total_payout,
+                active_pairs: pairs.len(),
+                payouts,
+            },
+            next,
+        ))
+    }
+
+    /// Returns None for an empty epoch, leaving its number available for the next real close.
+    pub async fn close_epoch(&mut self) -> Result<Option<(Manifest, String)>> {
+        if matches!(self.phase, Phase::Committed) {
+            self.open_next()?;
+        }
+        if matches!(self.phase, Phase::Open) {
+            if self.senders.is_empty() {
+                return Ok(None);
+            }
+            self.freeze()?;
+        }
+        if matches!(self.phase, Phase::Frozen) {
+            let (manifest, next) = self.build_close()?;
+            self.journal.append(&Event::Validated {
+                manifest: manifest.clone(),
+            })?;
+            self.manifest = Some(manifest);
+            self.pending_checkpoint = Some(next);
+            self.phase = Phase::Validated;
+        }
+        let manifest = self
+            .manifest
+            .clone()
+            .ok_or(Error::Conflict("missing validated manifest"))?;
+        let hash = if let Some(close) = self.settlement.query_epoch_root(self.epoch).await? {
+            matches_published(&manifest, &close)?;
+            if matches!(self.phase, Phase::Validated) {
+                self.submitted(Some(close.tx_hash.clone()))?;
+            }
+            close.tx_hash
+        } else {
+            self.audit.record_close(&manifest).await?;
+            if matches!(self.phase, Phase::Validated) {
+                self.submitted(None)?;
+            }
+            match self.settlement.publish_close(&manifest).await {
+                Ok(hash) => hash,
+                Err(error) => match self.settlement.query_epoch_root(self.epoch).await? {
+                    Some(close) => {
+                        matches_published(&manifest, &close)?;
+                        close.tx_hash
+                    }
+                    None => return Err(error),
+                },
+            }
+        };
+        self.submitted(Some(hash.clone()))?;
+        self.journal.append(&Event::RootCommitted {
+            epoch: self.epoch,
+            tx_hash: hash.clone(),
+        })?;
+        self.commit(hash.clone())?;
+        self.open_next()?;
+        Ok(Some((manifest, hash)))
+    }
+
+    fn submitted(&mut self, tx_hash: Option<String>) -> Result<()> {
+        self.journal.append(&Event::Submitted {
+            epoch: self.epoch,
+            tx_hash,
+        })?;
+        self.phase = Phase::Submitted;
+        Ok(())
+    }
+
+    fn commit(&mut self, tx_hash: String) -> Result<()> {
+        let manifest = self
+            .manifest
+            .take()
+            .ok_or(Error::Conflict("missing validated manifest"))?;
+        self.checkpoint = self
+            .pending_checkpoint
+            .take()
+            .ok_or(Error::Conflict("missing validated checkpoint"))?;
+        self.history.insert(self.epoch, (manifest, tx_hash));
+        self.settled_crawls += self.matrix.values().map(|(count, _)| count).sum::<u64>();
+        self.phase = Phase::Committed;
+        Ok(())
+    }
+
+    fn open_next(&mut self) -> Result<()> {
+        let epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(Error::Conflict("epoch overflow"))?;
+        self.journal.append(&Event::Open {
+            epoch,
+            config: self.config.clone(),
+        })?;
+        self.reset(epoch);
+        Ok(())
+    }
+
+    fn reset(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        self.phase = Phase::Open;
+        self.senders.clear();
+        self.matrix.clear();
+        self.quotes.clear();
+        self.used_quotes.clear();
+    }
+
+    fn replay(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Open { epoch, config }
+                if matches!(self.phase, Phase::Committed)
+                    && self.epoch.checked_add(1) == Some(epoch)
+                    && config == self.config =>
+            {
+                self.reset(epoch)
+            }
+            Event::Quoted(quote)
+                if matches!(self.phase, Phase::Open)
+                    && quote.accepted.extra.epoch == self.epoch =>
+            {
+                self.quotes
+                    .insert(quote.accepted.extra.quote_id.clone(), quote);
+            }
+            Event::Accepted(record)
+                if matches!(self.phase, Phase::Open)
+                    && !self.accepted.contains_key(&record.key)
+                    && !self.used_quotes.contains(&record.quote_id)
+                    && self.quotes.contains_key(&record.quote_id) =>
+            {
+                let approved = self.approve(
+                    &record.agent,
+                    &record.publisher,
+                    record.amount,
+                    &record.request_b64,
+                )?;
+                self.record(record, approved);
+            }
+            Event::Frozen { epoch } if epoch == self.epoch && matches!(self.phase, Phase::Open) => {
+                self.phase = Phase::Frozen
+            }
+            Event::Validated { manifest } if matches!(self.phase, Phase::Frozen) => {
+                let (rebuilt, next) = self.build_close()?;
+                if manifest != rebuilt {
+                    return Err(Error::Conflict(
+                        "journaled manifest differs from recovered close",
+                    ));
+                }
+                self.manifest = Some(manifest);
+                self.pending_checkpoint = Some(next);
+                self.phase = Phase::Validated;
+            }
+            Event::Submitted { epoch, .. }
+                if epoch == self.epoch
+                    && matches!(self.phase, Phase::Validated | Phase::Submitted) =>
+            {
+                self.phase = Phase::Submitted;
+            }
+            Event::RootCommitted { epoch, tx_hash }
+                if epoch == self.epoch && matches!(self.phase, Phase::Submitted) =>
+            {
+                self.commit(tx_hash)?
+            }
+            Event::Paid {
+                epoch,
+                publisher,
+                tx_hash,
+            } if self
+                .history
+                .get(&epoch)
+                .is_some_and(|(m, _)| m.payouts.iter().any(|p| p.publisher == publisher)) =>
+            {
+                self.claims.insert((epoch, publisher), tx_hash);
+            }
+            _ => return Err(Error::Conflict("invalid journal transition")),
+        }
+        Ok(())
+    }
+
+    pub async fn recover(&mut self) -> Result<()> {
+        if !matches!(self.phase, Phase::Open) {
+            self.close_epoch().await?;
+        }
+        let pending: Vec<_> = self
+            .history
+            .values()
+            .flat_map(|(m, _)| m.payouts.iter().map(move |p| (m.epoch, p.publisher)))
+            .filter(|entry| !self.claims.contains_key(entry))
+            .collect();
+        for (epoch, publisher) in pending {
+            if let Some(hash) = self.settlement.query_claim(epoch, publisher).await? {
+                self.paid(epoch, publisher, hash)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn claim(&mut self, epoch: u64, publisher: Option<&str>) -> Result<Vec<String>> {
+        let (manifest, _) = self
+            .history
+            .get(&epoch)
+            .ok_or(Error::NotFound("committed epoch"))?;
+        let payouts = if let Some(id) = publisher {
+            let addr = self
+                .registry()
+                .publishers
+                .get(id)
+                .ok_or(Error::NotFound("publisher"))?
+                .payout;
+            vec![manifest
+                .payouts
+                .iter()
+                .find(|p| p.publisher == addr)
+                .ok_or(Error::NotFound("payout"))?
+                .clone()]
+        } else {
+            manifest.payouts.clone()
+        };
+        let mut pending = Vec::new();
+        let mut hashes = BTreeSet::new();
+        for payout in payouts {
+            if self.claims.contains_key(&(epoch, payout.publisher)) {
+                if publisher.is_some() {
+                    return Err(Error::Conflict("payout already claimed"));
+                }
+                continue;
+            }
+            if let Some(hash) = self.settlement.query_claim(epoch, payout.publisher).await? {
+                hashes.insert(hash.clone());
+                self.paid(epoch, payout.publisher, hash)?;
+            } else {
+                pending.push(payout);
+            }
+        }
+        if !pending.is_empty() {
+            let hash = if publisher.is_some() {
+                self.settlement.claim_payout(epoch, &pending[0]).await?
+            } else {
+                self.settlement.claim_batch(epoch, &pending).await?
+            };
+            for payout in pending {
+                self.paid(epoch, payout.publisher, hash.clone())?;
+            }
+            hashes.insert(hash);
+        }
+        Ok(hashes.into_iter().collect())
+    }
+
+    fn paid(&mut self, epoch: u64, publisher: Address, tx_hash: String) -> Result<()> {
+        self.journal.append(&Event::Paid {
+            epoch,
+            publisher,
+            tx_hash: tx_hash.clone(),
+        })?;
+        self.claims.insert((epoch, publisher), tx_hash);
+        Ok(())
+    }
+
+    pub async fn escrow_balance(&self) -> Result<u64> {
+        self.settlement.escrow_balance().await
+    }
+
+    pub fn state(&self) -> Value {
+        let network = self.settlement.network_info();
+        let agents: Vec<_> = self.registry().agents.iter().map(|(id, a)| json!({
+            "id":id, "name":a.name, "budgetTinybars":a.budget_tinybars.to_string(),
+            "remainingTinybars":(a.budget_tinybars - self.spent.get(id).copied().unwrap_or_default()).to_string(),
+        })).collect();
+        let publishers: Vec<_> = self.registry().publishers.iter().map(|(id, p)| {
+            let accrued: u128 = self.matrix.iter().filter(|((_, publisher), _)| publisher == id).map(|(_, (_, amount))| u128::from(*amount)).sum();
+            json!({"id":id,"name":p.name,"domain":p.domain,"priceTinybars":p.price_tinybars.to_string(),
+                "payout":display_hex(&p.payout),"accruedTinybars":accrued.to_string()})
+        }).collect();
+        let history: Vec<_> = self.history.values().map(|(m, hash)| {
+            let payouts: Vec<_> = m.payouts.iter().map(|p| {
+                let claim = self.claims.get(&(m.epoch,p.publisher));
+                let publisher_ids: Vec<_> = self.registry().publishers.iter()
+                    .filter(|(_, publisher)| publisher.payout == p.publisher).map(|(id, _)| id).collect();
+                json!({"publisher":display_hex(&p.publisher),"publisherIds":publisher_ids,"amountTinybars":p.amount_tinybars.to_string(),
+                    "proof":p.proof.iter().map(|hash| display_hex(hash)).collect::<Vec<_>>(),
+                    "status":if claim.is_some() {"PAID"} else {"UNCLAIMED"},"txHash":claim,
+                    "hashScan":claim.and_then(|hash| network.tx_link(hash))})
+            }).collect();
+            json!({"epoch":m.epoch,"claimRoot":display_hex(&m.claim_root),"matrixRoot":display_hex(&m.matrix_root),
+                "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),"payouts":payouts})
+        }).collect();
+        let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
+            json!({"agentId":agent,"publisherId":publisher,"count":count,"amountTinybars":amount.to_string()})).collect();
+        json!({"epoch":self.epoch,"phase":match self.phase {
+            Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
+        },"stats":{"accepted":self.accepted.len(),"activePairs":self.matrix.len(),"closedEpochs":self.history.len(),
+            "settledCrawls":self.settled_crawls,
+            "epochCrawls":self.matrix.values().map(|(count, _)| count).sum::<u64>(),
+            "epochAccruedTinybars":self.matrix.values().map(|(_, amount)| u128::from(*amount)).sum::<u128>().to_string()},
+        "avg_approval_ms":(self.measured_approvals > 0).then(|| self.approval_latency.as_secs_f64() * 1_000.0 / self.measured_approvals as f64),
+        "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
+        "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
+        "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},
+        "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
+        "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
+    }
+}
+
+fn checked_total(values: impl IntoIterator<Item = u64>) -> Result<u128> {
+    values.into_iter().try_fold(0u128, |sum, value| {
+        sum.checked_add(value.into())
+            .ok_or(Error::Conflict("close total overflow"))
+    })
+}
+
+fn matches_published(manifest: &Manifest, close: &PublishedClose) -> Result<()> {
+    if close.claim_root != manifest.claim_root
+        || close.matrix_root != manifest.matrix_root
+        || close.total_payout != manifest.total_payout
+    {
+        return Err(Error::Conflict(
+            "on-chain close conflicts with frozen manifest",
+        ));
+    }
+    Ok(())
+}
+
+fn digest(bytes: &[u8]) -> Hash {
+    Hash256::digest(bytes).into()
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_secs()
+}
