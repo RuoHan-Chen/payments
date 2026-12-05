@@ -571,12 +571,12 @@ impl Coordinator {
             })?;
             self.audit_attempt = Some(attempt);
         }
-        let attempt = self.audit_attempt.as_ref().unwrap();
-        if self.audit.topic_id() != Some(attempt.topic_id.as_str()) {
+        if self.pending_audit_topic_missing() {
             return Err(Error::Conflict(
                 "pending audit requires its original HCS topic",
             ));
         }
+        let attempt = self.audit_attempt.as_ref().unwrap();
         let message = close_message(manifest, self.settlement.network_info());
         let record = self.audit.record_close(attempt, &message).await?;
         if !record.matches(attempt, &message) {
@@ -740,8 +740,21 @@ impl Coordinator {
         Ok(())
     }
 
+    fn pending_audit_topic_missing(&self) -> bool {
+        !self.audit_records.contains_key(&self.epoch)
+            && self
+                .audit_attempt
+                .as_ref()
+                .is_some_and(|attempt| self.audit.topic_id() != Some(attempt.topic_id.as_str()))
+    }
+
     pub async fn recover(&mut self) -> Result<()> {
-        if !matches!(self.phase, Phase::Open) {
+        if self.pending_audit_topic_missing() {
+            eprintln!(
+                "Epoch {} remains frozen: pending audit requires its original HCS topic",
+                self.epoch
+            );
+        } else if !matches!(self.phase, Phase::Open) {
             self.close_epoch().await?;
         }
         let pending: Vec<_> = self

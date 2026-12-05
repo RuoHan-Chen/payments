@@ -202,6 +202,84 @@ async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
     assert_eq!(sink.calls.lock().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("audit.jsonl");
+    let info = NetworkInfo::new(31337, [1; 20]);
+    let mock = Arc::new(MockSettlementAdapter::new(info.clone(), 1_000));
+    let mut c = coordinator(&path, mock.clone());
+    c.recover().await.unwrap();
+    let page = "/crawl/city-desk/article-1";
+    let first = auth(c.quote("city-desk", page).unwrap(), "first");
+    let payee = key(&registry().publishers["city-desk"].public_key).unwrap();
+    let previous = Map::new([(payee.clone(), first.accepted.amount.parse().unwrap())])
+        .unwrap()
+        .root::<Sha256>();
+    c.accept("city-desk", page, "<p>paid</p>", first).unwrap();
+    c.close_epoch().await.unwrap().unwrap();
+    drop(c);
+
+    let sink = Arc::new(RecordingAudit::default());
+    sink.fail.store(true, Ordering::Relaxed);
+    let mut c = audited_coordinator(&path, mock.clone(), sink.clone());
+    c.recover().await.unwrap();
+    let mut auth = auth(c.quote("city-desk", page).unwrap(), "second");
+    let batch = Map::new([(payee, auth.accepted.amount.parse().unwrap())]).unwrap();
+    let request = SignedRequest::states::<Sha256>(2, agent().public_key(), batch, None, &previous)
+        .unwrap()
+        .sign(&agent(), &Namespace::new(NAMESPACE));
+    auth.payload.request_b64 = x402::base64(request.encode());
+    let accepted = c
+        .accept("city-desk", page, "<p>paid</p>", auth.clone())
+        .unwrap();
+    assert!(c.close_epoch().await.is_err());
+    drop(c);
+
+    let mock = Arc::new(MockSettlementAdapter::new(info, 1_000));
+    let (origin, app) = serve(coordinator(&path, mock.clone())).await;
+    let client = Client::new();
+    let replay = client
+        .get(format!("{origin}{page}"))
+        .header(x402::SIGNATURE, x402::encode(&auth).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(replay.headers()[x402::RESPONSE], accepted.payment_response);
+    assert_eq!(replay.text().await.unwrap(), "<p>paid</p>");
+    let close = client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close.status(), StatusCode::CONFLICT);
+    assert!(close
+        .text()
+        .await
+        .unwrap()
+        .contains("pending audit requires its original HCS topic"));
+    assert!(mock.query_epoch_root(2).await.unwrap().is_none());
+    let claim = client
+        .post(format!("{origin}/api/epochs/1/claim-batch"))
+        .header("X-Bajillion-Control", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    app.abort();
+    let _ = app.await;
+
+    sink.fail.store(false, Ordering::Relaxed);
+    let mut c = audited_coordinator(&path, mock, sink.clone());
+    c.recover().await.unwrap();
+    assert_eq!(c.state()["epoch"], 3);
+    let calls = sink.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
 async fn serve(mut c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
     c.recover().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
