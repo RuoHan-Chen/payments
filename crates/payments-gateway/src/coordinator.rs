@@ -24,17 +24,64 @@ use payments_commonware::approval::{
     admit_and_countersign, assemble_close, check_close, genesis_checkpoint, request_matches,
     verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedClose, SignedRequest,
 };
+use payments_engine::live::{
+    sender_lane, LiveEngine, LiveEngineConfig, LiveError, PaymentRequest, Recovery, WalRecord,
+};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256 as Hash256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
+pub const DEFAULT_ENGINE_LANES: usize = 4;
+
+pub(crate) enum Admission {
+    Replay(Box<Accepted>),
+    Pending(tokio::sync::watch::Receiver<bool>),
+    Reserved(Box<Reservation>),
+}
+
+pub(crate) struct Reservation {
+    request: PaymentRequest,
+    engine: Arc<LiveEngine>,
+    record: Accepted,
+    started: Instant,
+}
+
+struct Pending {
+    agent: String,
+    quote_id: String,
+    amount: u64,
+    fingerprint: Hash,
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl Reservation {
+    pub(crate) fn dispatch(self) -> (String, Instant, Result<(Arc<Approved>, Accepted)>) {
+        let Self {
+            request,
+            engine,
+            record,
+            started,
+        } = self;
+        let id = record.key.clone();
+        let epoch = request.epoch;
+        let result = engine
+            .admit(request, move |approved, receipt| {
+                let record = with_receipt(record, epoch, approved, receipt)
+                    .map_err(|_| LiveError::Receipt)?;
+                serde_json::to_value(record).map_err(|_| LiveError::Receipt)
+            })
+            .map_err(lane_error)
+            .and_then(|result| Ok((result.approved, serde_json::from_value(result.metadata)?)));
+        (id, started, result)
+    }
+}
 
 pub(crate) struct ForcedExitPoll {
     pub(crate) epoch: u64,
@@ -94,7 +141,12 @@ pub struct Coordinator {
     used_quotes: BTreeSet<String>,
     accepted: BTreeMap<String, Accepted>,
     last_paid_key: Option<String>,
-    senders: BTreeMap<PublicKey, Approved>,
+    senders: BTreeMap<PublicKey, Arc<Approved>>,
+    engine: Option<Arc<LiveEngine>>,
+    pending: BTreeMap<String, Pending>,
+    reserved: u128,
+    admission_failed: bool,
+    frozen_rows: Option<Vec<Row<PublicKey, u64>>>,
     spent: BTreeMap<String, u64>,
     matrix: BTreeMap<(String, String), (u64, u64)>,
     recent_crawls: VecDeque<Value>,
@@ -112,6 +164,29 @@ impl Coordinator {
         settlement: Arc<dyn SettlementAdapter>,
         audit: Arc<dyn AuditSink>,
     ) -> Result<Self> {
+        Self::open_with_engine(
+            path,
+            registry,
+            operator,
+            namespace,
+            settlement,
+            audit,
+            DEFAULT_ENGINE_LANES,
+            path.with_extension("lanes"),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_engine(
+        path: &Path,
+        registry: Registry,
+        operator: PrivateKey,
+        namespace: &[u8],
+        settlement: Arc<dyn SettlementAdapter>,
+        audit: Arc<dyn AuditSink>,
+        lanes: usize,
+        wal_dir: PathBuf,
+    ) -> Result<Self> {
         registry.validate()?;
         if namespace.is_empty() || namespace == payments_client::NAMESPACE_BYTES {
             return Err(Error::Invalid("use a dedicated gateway namespace"));
@@ -122,6 +197,21 @@ impl Coordinator {
             return Err(Error::Invalid("the benchmark operator key is not allowed"));
         }
         let (journal, events) = Journal::open(path)?;
+        let recovery = LiveEngine::recover(LiveEngineConfig {
+            operator: operator.clone(),
+            namespace: namespace.to_vec(),
+            lanes,
+            wal_dir,
+        })?;
+        let mut wal_epochs = BTreeMap::<u64, Vec<(usize, &WalRecord)>>::new();
+        for (lane, records) in recovery.records.iter().enumerate() {
+            for record in records {
+                wal_epochs
+                    .entry(record.epoch)
+                    .or_default()
+                    .push((lane, record));
+            }
+        }
         let network = settlement.network_info();
         let config = Config {
             registry,
@@ -163,6 +253,11 @@ impl Coordinator {
             accepted: BTreeMap::new(),
             last_paid_key: None,
             senders: BTreeMap::new(),
+            engine: None,
+            pending: BTreeMap::new(),
+            reserved: 0,
+            admission_failed: false,
+            frozen_rows: None,
             spent: BTreeMap::new(),
             matrix: BTreeMap::new(),
             recent_crawls: VecDeque::new(),
@@ -171,6 +266,9 @@ impl Coordinator {
             settled_crawls: 0,
         };
         if events.is_empty() {
+            if !wal_epochs.is_empty() {
+                return Err(Error::Conflict("lane WAL exists without epoch journal"));
+            }
             this.journal.append(&Event::Open {
                 epoch: this.epoch,
                 config: this.config.clone(),
@@ -184,7 +282,23 @@ impl Coordinator {
                 ));
             }
             for event in events {
+                if let Event::Frozen { epoch, lane_cutoff } = &event {
+                    if let Some(cutoff) = lane_cutoff {
+                        recovery.validate_cutoff(*epoch, cutoff)?;
+                        this.replay_wal(wal_epochs.remove(epoch), &recovery)?;
+                    } else if wal_epochs.contains_key(epoch) {
+                        return Err(Error::Conflict("lane WAL records without a frozen cutoff"));
+                    }
+                }
                 this.replay(event)?;
+            }
+            if matches!(this.phase, Phase::Open) {
+                this.replay_wal(wal_epochs.remove(&this.epoch), &recovery)?;
+            }
+            if !wal_epochs.is_empty() {
+                return Err(Error::Conflict(
+                    "lane WAL contains records outside journal epochs",
+                ));
             }
             this.settlement
                 .restore_from_journal(&this.history, &this.claims)?;
@@ -192,7 +306,79 @@ impl Coordinator {
                 this.open_next()?;
             }
         }
+        this.engine = Some(Arc::new(recovery.start(
+            this.epoch,
+            !matches!(this.phase, Phase::Open),
+            this.senders.clone(),
+        )?));
         Ok(this)
+    }
+
+    fn replay_wal(
+        &mut self,
+        records: Option<Vec<(usize, &WalRecord)>>,
+        recovery: &Recovery,
+    ) -> Result<()> {
+        for (lane, wal) in records.into_iter().flatten() {
+            let record: Accepted = serde_json::from_value(wal.metadata.clone())?;
+            let payer = self
+                .registry()
+                .agents
+                .get(&record.agent)
+                .ok_or(Error::NotFound("agent"))?;
+            if sender_lane(&key(&payer.public_key)?, recovery.records.len()) != lane {
+                return Err(Error::Conflict(
+                    "WAL record belongs to a different sender lane",
+                ));
+            }
+            let quote = self
+                .quotes
+                .get(&record.quote_id)
+                .ok_or(Error::Conflict("WAL quote missing"))?;
+            if quote.accepted.extra.publisher_id != record.publisher
+                || quote.accepted.amount != record.amount.to_string()
+            {
+                return Err(Error::Conflict("WAL record does not match quote"));
+            }
+            let approved = self.approve(
+                &record.agent,
+                &record.publisher,
+                record.amount,
+                &record.request_b64,
+            )?;
+            let payee = key(&self.registry().publishers[&record.publisher].public_key)?;
+            let receipt = Receipt::issue::<Sha256>(
+                &approved.state,
+                &approved.signature,
+                &approved.acknowledgement,
+                &approved.payments,
+                [payee],
+            )
+            .and_then(|mut receipts| receipts.pop())
+            .ok_or(Error::Conflict("could not recover WAL receipt"))?;
+            let rebuilt = with_receipt(record.clone(), self.epoch, &approved, &receipt)?;
+            if rebuilt.receipt_b64 != record.receipt_b64
+                || rebuilt.payment_response != record.payment_response
+                || receipt.encode().as_ref() != wal.receipt
+                || approved.acknowledgement.encode().as_ref() != wal.acknowledgement
+            {
+                return Err(Error::Conflict(
+                    "WAL receipt does not match recovered approval",
+                ));
+            }
+            if !matches!(self.phase, Phase::Open)
+                || self.accepted.contains_key(&record.key)
+                || self.used_quotes.contains(&record.quote_id)
+            {
+                return Err(Error::Conflict("invalid WAL acceptance transition"));
+            }
+            let accrued = self
+                .open_epoch_accrued
+                .checked_add(u128::from(record.amount))
+                .ok_or(Error::Conflict("open epoch accrual overflow"))?;
+            self.record(record, Arc::new(approved), accrued);
+        }
+        Ok(())
     }
 
     pub fn registry(&self) -> &Registry {
@@ -430,7 +616,24 @@ impl Coordinator {
         page_html: &str,
         auth: Authorization,
     ) -> Result<Accepted> {
-        let approval_start = Instant::now();
+        match self.reserve(publisher, page_path, page_html, auth)? {
+            Admission::Replay(record) => Ok(*record),
+            Admission::Pending(_) => Err(Error::Conflict("admission already pending")),
+            Admission::Reserved(reservation) => {
+                let (key, started, result) = reservation.dispatch();
+                self.publish(&key, started, result)
+            }
+        }
+    }
+
+    pub(crate) fn reserve(
+        &mut self,
+        publisher: &str,
+        page_path: &str,
+        page_html: &str,
+        auth: Authorization,
+    ) -> Result<Admission> {
+        let started = Instant::now();
         let payload = &auth.payload;
         if auth.x402_version != 2
             || payload.idempotency_key.is_empty()
@@ -441,12 +644,26 @@ impl Coordinator {
         let fingerprint = digest(&serde_json::to_vec(&(publisher, page_path, &auth))?);
         if let Some(prior) = self.accepted.get(&payload.idempotency_key) {
             return if prior.fingerprint == fingerprint {
-                Ok(prior.clone())
+                Ok(Admission::Replay(Box::new(prior.clone())))
             } else {
                 Err(Error::Conflict(
                     "idempotency key was already used for a different request",
                 ))
             };
+        }
+        if let Some(prior) = self.pending.get(&payload.idempotency_key) {
+            return if prior.fingerprint == fingerprint {
+                Ok(Admission::Pending(prior.done.subscribe()))
+            } else {
+                Err(Error::Conflict(
+                    "idempotency key was already used for a different request",
+                ))
+            };
+        }
+        if self.admission_failed {
+            return Err(Error::Conflict(
+                "payment storage failed; restart and recover",
+            ));
         }
         if self.escrow_halted {
             return Err(Error::Conflict("escrow is halted"));
@@ -464,6 +681,10 @@ impl Coordinator {
             || self.epoch != quote.accepted.extra.epoch
             || quote.accepted.extra.expires_at <= now()
             || self.used_quotes.contains(&payload.quote_id)
+            || self
+                .pending
+                .values()
+                .any(|p| p.quote_id == payload.quote_id)
         {
             return Err(Error::Invalid(
                 "quote does not match the page or is expired or used",
@@ -478,46 +699,44 @@ impl Coordinator {
         let cap = self.cached_unallocated_escrow.ok_or(Error::Conflict(
             "escrow capacity unavailable; refresh and retry",
         ))?;
-        let accrued = self
-            .open_epoch_accrued
+        self.open_epoch_accrued
+            .checked_add(self.reserved)
+            .ok_or(Error::Conflict("open epoch accrual overflow"))?
             .checked_add(u128::from(amount))
             .filter(|&total| total <= u128::from(cap))
             .ok_or(Error::Conflict("insufficient unallocated escrow"))?;
         if amount > self.payer_capacity(&payload.agent_id)? {
             return Err(Error::Conflict("insufficient payer escrow"));
         }
-        let approved = self.approve(&payload.agent_id, publisher, amount, &payload.request_b64)?;
-        let receipt = Receipt::issue::<Sha256>(
-            &approved.state,
-            &approved.signature,
-            &approved.acknowledgement,
-            &approved.payments,
-            [key(&publisher_info.public_key)?],
-        )
-        .and_then(|mut receipts| receipts.pop())
-        .ok_or(Error::Conflict("could not issue receipt"))?;
-        if !receipt.verify::<Sha256>(&self.namespace, &self.operator_key()) {
-            return Err(Error::Conflict("receipt verification failed"));
+        let agent = self
+            .registry()
+            .agents
+            .get(&payload.agent_id)
+            .ok_or(Error::NotFound("agent"))?;
+        let spent = self
+            .spent
+            .get(&payload.agent_id)
+            .copied()
+            .unwrap_or_default();
+        if amount == 0 || amount > agent.budget_tinybars - spent {
+            return Err(Error::Conflict("agent budget exhausted"));
         }
-        let receipt_b64 = x402::base64(receipt.encode());
-        let commitment_id = display_hex(&digest(&serde_json::to_vec(&(
-            &payload.idempotency_key,
-            self.epoch,
-            &receipt_b64,
-        ))?));
-        let payment_response = x402::encode(&PaymentResponse {
-            success: true,
-            commitment_id,
-            transaction: String::new(),
-            network: x402::NETWORK.into(),
-            extra: ReceiptDetails {
-                binding: x402::BINDING.into(),
-                epoch: self.epoch,
-                receipt_b64: receipt_b64.clone(),
-                acknowledgement_b64: x402::base64(approved.acknowledgement.encode()),
-                cumulative_amount: receipt.amount.to_string(),
-            },
-        })?;
+        if let Some(pending) = self.pending.values().find(|p| p.agent == payload.agent_id) {
+            return Ok(Admission::Pending(pending.done.subscribe()));
+        }
+        let payer = key(&agent.public_key)?;
+        let request = PaymentRequest {
+            epoch: self.epoch,
+            previous: self
+                .checkpoint
+                .matrix
+                .payments_root(&payer)
+                .unwrap_or_else(|| Map::empty().root::<Sha256>()),
+            payer,
+            payee: key(&publisher_info.public_key)?,
+            amount,
+            signed: x402::unbase64(&payload.request_b64, x402::MAX_REQUEST)?,
+        };
         let record = Accepted {
             key: payload.idempotency_key.clone(),
             quote_id: payload.quote_id.clone(),
@@ -526,15 +745,59 @@ impl Coordinator {
             publisher: publisher.into(),
             amount,
             request_b64: payload.request_b64.clone(),
-            receipt_b64,
-            payment_response,
+            receipt_b64: String::new(),
+            payment_response: String::new(),
             page: page_html.into(),
         };
-        self.journal.append(&Event::Accepted(record.clone()))?;
-        self.approval_latency += approval_start.elapsed();
-        self.measured_approvals += 1;
-        self.record(record.clone(), approved, accrued);
-        Ok(record)
+        let engine = self
+            .engine
+            .clone()
+            .ok_or(Error::Conflict("live engine unavailable"))?;
+        self.pending.insert(
+            record.key.clone(),
+            Pending {
+                agent: record.agent.clone(),
+                quote_id: record.quote_id.clone(),
+                amount,
+                fingerprint,
+                done: tokio::sync::watch::channel(false).0,
+            },
+        );
+        self.reserved += u128::from(amount);
+        Ok(Admission::Reserved(Box::new(Reservation {
+            engine,
+            record,
+            request,
+            started,
+        })))
+    }
+
+    pub(crate) fn publish(
+        &mut self,
+        key: &str,
+        started: Instant,
+        result: Result<(Arc<Approved>, Accepted)>,
+    ) -> Result<Accepted> {
+        let pending = self
+            .pending
+            .remove(key)
+            .ok_or(Error::Conflict("missing payment reservation"))?;
+        self.reserved -= u128::from(pending.amount);
+        if matches!(&result, Err(Error::Io(_) | Error::Json(_))) {
+            self.admission_failed = true;
+        }
+        let result = result.map(|(approved, record)| {
+            self.approval_latency += started.elapsed();
+            self.measured_approvals += 1;
+            self.record(
+                record.clone(),
+                approved,
+                self.open_epoch_accrued + u128::from(pending.amount),
+            );
+            record
+        });
+        let _ = pending.done.send(true);
+        result
     }
 
     fn approve(
@@ -581,7 +844,7 @@ impl Coordinator {
         )
     }
 
-    fn record(&mut self, record: Accepted, approved: Approved, accrued: u128) {
+    fn record(&mut self, record: Accepted, approved: Arc<Approved>, accrued: u128) {
         self.open_epoch_accrued = accrued;
         if let (Some(quote), Ok(response)) = (
             self.quotes.get(&record.quote_id),
@@ -615,12 +878,27 @@ impl Coordinator {
     }
 
     fn freeze(&mut self) -> Result<()> {
-        self.journal.append(&Event::Frozen { epoch: self.epoch })?;
+        if !self.pending.is_empty() {
+            return Err(Error::Conflict("payment reservations have not drained"));
+        }
+        let engine = self
+            .engine
+            .as_ref()
+            .ok_or(Error::Conflict("live engine unavailable"))?;
+        let frozen = engine.freeze_and_drain(self.epoch).map_err(lane_error)?;
+        self.journal.append(&Event::Frozen {
+            epoch: self.epoch,
+            lane_cutoff: Some(frozen.cutoff),
+        })?;
+        self.frozen_rows = Some(frozen.rows);
         self.phase = Phase::Frozen;
         Ok(())
     }
 
     fn close_rows(&self) -> Vec<Row<PublicKey, u64>> {
+        if let Some(rows) = &self.frozen_rows {
+            return rows.clone();
+        }
         self.senders
             .values()
             .map(|approved| Row {
@@ -814,6 +1092,9 @@ impl Coordinator {
     async fn try_close_epoch(
         &mut self,
     ) -> std::result::Result<Option<(Manifest, String)>, CloseError> {
+        if self.admission_failed {
+            return Err(Error::Conflict("payment storage failed; restart and recover").into());
+        }
         if matches!(self.phase, Phase::Committed) {
             self.open_next()?;
         }
@@ -1054,6 +1335,9 @@ impl Coordinator {
             epoch,
             config: self.config.clone(),
         })?;
+        if let Some(engine) = &self.engine {
+            engine.advance(epoch).map_err(lane_error)?;
+        }
         self.reset(epoch);
         Ok(())
     }
@@ -1066,6 +1350,7 @@ impl Coordinator {
         self.audit_attempt = None;
         self.phase = Phase::Open;
         self.senders.clear();
+        self.frozen_rows = None;
         self.matrix.clear();
         self.quotes.clear();
         self.used_quotes.clear();
@@ -1103,9 +1388,11 @@ impl Coordinator {
                     record.amount,
                     &record.request_b64,
                 )?;
-                self.record(record, approved, accrued);
+                self.record(record, Arc::new(approved), accrued);
             }
-            Event::Frozen { epoch } if epoch == self.epoch && matches!(self.phase, Phase::Open) => {
+            Event::Frozen { epoch, .. }
+                if epoch == self.epoch && matches!(self.phase, Phase::Open) =>
+            {
                 self.phase = Phase::Frozen
             }
             Event::Validated {
@@ -1356,7 +1643,14 @@ impl Coordinator {
         }).collect();
         let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
             json!({"agentId":agent,"publisherId":publisher,"count":count,"amountTinybars":amount.to_string()})).collect();
-        json!({"epoch":self.epoch,"phase":match self.phase {
+        let lanes = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.stats())
+            .unwrap_or_default();
+        json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
+        "engine_lane_stats":lanes.iter().enumerate().map(|(lane, sequence)| json!({"lane":lane,"admitted":sequence,"wal_sequence":sequence})).collect::<Vec<_>>(),
+        "phase":match self.phase {
             Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
         },"stats":{"accepted":self.accepted.len(),"activePairs":self.matrix.len(),"closedEpochs":self.history.len(),
             "settledCrawls":self.settled_crawls,
@@ -1375,6 +1669,50 @@ impl Coordinator {
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
         "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
     }
+}
+
+fn lane_error(error: LiveError) -> Error {
+    match error {
+        LiveError::Binding => {
+            Error::Invalid("signed epoch, payer, publisher or amount does not match the quote")
+        }
+        LiveError::Signature => Error::Invalid("invalid sender signature"),
+        LiveError::Stale => Error::Conflict("signed request is stale or already accepted"),
+        LiveError::Frozen => Error::Conflict("epoch admissions are frozen"),
+        LiveError::Receipt => Error::Conflict("could not issue receipt"),
+        LiveError::Unavailable => {
+            std::io::Error::other("live engine unavailable; restart and recover").into()
+        }
+        LiveError::Storage(error) => Error::Io(error),
+    }
+}
+
+fn with_receipt(
+    mut record: Accepted,
+    epoch: u64,
+    approved: &Approved,
+    receipt: &PaymentReceipt,
+) -> Result<Accepted> {
+    record.receipt_b64 = x402::base64(receipt.encode());
+    let commitment_id = display_hex(&digest(&serde_json::to_vec(&(
+        &record.key,
+        epoch,
+        &record.receipt_b64,
+    ))?));
+    record.payment_response = x402::encode(&PaymentResponse {
+        success: true,
+        commitment_id,
+        transaction: String::new(),
+        network: x402::NETWORK.into(),
+        extra: ReceiptDetails {
+            binding: x402::BINDING.into(),
+            epoch,
+            receipt_b64: record.receipt_b64.clone(),
+            acknowledgement_b64: x402::base64(approved.acknowledgement.encode()),
+            cumulative_amount: receipt.amount.to_string(),
+        },
+    })?;
+    Ok(record)
 }
 
 fn checked_total(values: impl IntoIterator<Item = u64>) -> Result<u128> {

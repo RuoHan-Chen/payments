@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bajillion;
+pub mod live;
 
 use payments_core::{
     ledger::{Decision, Reason},

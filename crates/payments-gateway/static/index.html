@@ -28,6 +28,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
       <span class="badge" id="balance">Escrow pool —</span><span class="badge" id="epoch">Epoch —</span>
       <span class="badge positive" id="hcs" hidden></span>
       <span class="badge" id="verifier">Trusted-Operator MVP</span>
+      <span class="badge" id="engine" hidden></span>
     </div>
   </header>
   <section class="kpis" aria-label="Key metrics">
@@ -133,6 +134,7 @@ $('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?
 $('epoch').textContent='Epoch '+s.epoch+' · '+s.phase;
 const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS Consensus Log · ',link(s.hcs_topic_id,s.hashscan_base_url+'/topic/'+s.hcs_topic_id));
 $('verifier').textContent=s.verifier_mode==='committee-2-of-3'?'2-of-3 Validator Committee · '+(s.committee_mode||'local'):'Trusted-Operator MVP';$('verifier').title=s.committee_validators.join(', ');
+const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!engine.hidden){engine.textContent=s.engine_lanes+' sender lanes · durable WAL';engine.title=s.engine_lane_stats.map(l=>'Lane '+l.lane+': '+l.admitted+' admitted (WAL #'+l.wal_sequence+')').join(' · ')}
 $('attest-challenge').hidden=s.committee_mode!=='remote';
 $('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'Awaiting local preconfirmations':s.avg_approval_ms.toFixed(2)+' ms avg local preconfirmation (incl. journal sync)';
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
