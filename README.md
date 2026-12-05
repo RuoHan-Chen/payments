@@ -1,3 +1,63 @@
+# Hedera Pay-Per-Crawl Gateway
+
+**Hackathon demo · `hedera-gateway` branch.** An AI crawler requests a paid page, receives an HTTP 402 challenge, and retries with a signed Bajillion payment. The gateway verifies it, journals the acceptance, and returns the page with a Commonware receipt and operator acknowledgement. One Merkle close settles a batch of paid crawls; publishers pull their payouts separately.
+
+| Baseline vs. new work | What it includes |
+| --- | --- |
+| **Before the hackathon — `ab721604`** | Six-crate Rust benchmark workspace and local Commonware clearing experiments. The [operator report](docs/operator-report.md) measured **72,976 approvals/s** and **58,562 payments/s through final close** at 4 lanes / 2 validators. These are local benchmark numbers, not gateway, HTTP, or Hedera throughput. |
+| **Built for the hackathon** | MIT [license](LICENSE); `Prepared::signed_request()`; [BajillionEscrow](contracts/src/BajillionEscrow.sol), [OperatorVerifier](contracts/src/OperatorVerifier.sol), and [IValidityVerifier](contracts/src/IValidityVerifier.sol); [gateway](crates/payments-gateway) with x402 v2 `batch-settlement` and the custom `bajillion-v1` binding, Commonware `Receipt::issue` / `Receipt::verify`, durable journal and idempotent retries, `EvmMerkleSettlement` with Hedera tinybar ↔ weibar conversion, and the zero-build-step Live Crawl Matrix dashboard. |
+
+**Trust model.** Milestone 1 is a trusted-operator MVP: the operator manages the pool, validates the close locally, and can authorize the on-chain root. A receipt verifies cumulative acceptance, not that a payout has happened. The contract checks claims against the committed root. This uses the standard x402 v2 HTTP transport, **not** Hedera's official `exact` binding or a stock facilitator. Milestone 2 would add HCS audit records (not validation); Milestone 3 would replace the verifier with a `CommitteeVerifier` and add a `challenge()` path. Neither upgrade is implemented.
+
+### Quickstart: local Anvil
+
+Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq`, `curl`, and OpenSSL. From the repo root:
+
+```sh
+bash scripts/demo-anvil.sh
+```
+
+Open **http://127.0.0.1:3000/**. The script starts a fresh local chain on port 8545, deploys both contracts, funds the escrow, and runs the gateway. It generates ephemeral local keys and writes the journal under your home directory. Press Ctrl-C to stop both processes; use a fresh run for a clean demo. Set `BAJILLION_ANVIL_PORT` to move the local RPC port if needed. Anvil uses 1 wei per displayed tinybar; no real HBAR is involved.
+
+### Quickstart: Hedera Testnet
+
+Use a funded **testnet-only** ECDSA account and deploy `OperatorVerifier` with its EVM address, then deploy `BajillionEscrow` with the verifier address. Fund the escrow by calling `deposit()`; at the JSON-RPC boundary **1 HBAR = 10¹⁸ weibars**, while the escrow credits **100,000,000 tinybars**. Supply these environment variables locally (never commit keys):
+
+| Variable | Value |
+| --- | --- |
+| `BAJILLION_ESCROW` | Deployed escrow EVM address |
+| `BAJILLION_EVM_KEY` | Funded Testnet operator's ECDSA private key |
+| `BAJILLION_OPERATOR_KEY` and `BAJILLION_DEMO_SEED` | Two distinct random 32-byte hex values (e.g. generate each with `openssl rand -hex 32`) |
+| `BAJILLION_PAYOUTS` | Five comma-separated EVM addresses in order: City Desk, Field Notes, Market Wire, Science Review, Tech Brief |
+| `BAJILLION_CHAIN_ID` and `BAJILLION_RPC_URL` | Default to `296` and `https://testnet.hashio.io/api` |
+| `BAJILLION_JOURNAL` | A persistent path dedicated to this escrow and registry; keep the same keys, namespace, and publisher addresses on restart |
+
+Run `cargo run -p payments-gateway` and open port 3000 locally. The operator controls are loopback-only demo endpoints, not production authentication.
+
+#### Verified Testnet deployment (chain ID 296)
+
+| Step | Result | Transaction |
+| --- | --- | --- |
+| Deploy operator verifier | `0xEBCa139205c263E4b87a92cd03E55890c11544B9` (`0.0.11751070`) | [HashScan](https://hashscan.io/testnet/transaction/0xea11cff804754decf3f2e7910560feb672ac9de37dbb8c131a39d3d7d8de6173) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0xea11cff804754decf3f2e7910560feb672ac9de37dbb8c131a39d3d7d8de6173) |
+| Deploy escrow | `0x3cb7D2A59900AC87FB47Cab5Ca24B9DB0D8095A9` (`0.0.11751072`) | [HashScan](https://hashscan.io/testnet/transaction/0x5a422ae0cc23f77929ddd183d7205507104ff7641f67d134518aabda8474eaf1) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x5a422ae0cc23f77929ddd183d7205507104ff7641f67d134518aabda8474eaf1) |
+| Deposit | 2 HBAR credited as 200,000,000 tinybars | [HashScan](https://hashscan.io/testnet/transaction/0x6f17ac8dad7662b2f5ec25499a68c75230f2c2ea54bdf96c4373dce5a31dd734) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x6f17ac8dad7662b2f5ec25499a68c75230f2c2ea54bdf96c4373dce5a31dd734) |
+| Epoch 1 close | 25 signed crawls across five publishers, 300 tinybars reserved in one transaction | [HashScan](https://hashscan.io/testnet/transaction/0xe2f2f3e755ff59d21626ea9fa222f599bbf6a2f1c7a1665d6d7fb720d8e5bd78) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0xe2f2f3e755ff59d21626ea9fa222f599bbf6a2f1c7a1665d6d7fb720d8e5bd78) |
+| Single publisher claim | City Desk received 50 tinybars at its previously unfunded EVM address | [HashScan](https://hashscan.io/testnet/transaction/0x2bf4c7bfb389d6e72c4724715b54e12cc0683f2aa852a20597fe88fd68f21c2b) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x2bf4c7bfb389d6e72c4724715b54e12cc0683f2aa852a20597fe88fd68f21c2b) |
+
+Hashio receipts and Mirror Node results verify the transactions; HashScan returned HTTP 404 in the deployment environment. The remaining four claims (250 tinybars total) are still reserved in the escrow. Hashio rejected the batch because the transaction signer did not have enough HBAR to cover gas for four new recipients. The signer needs gas funding separately from the publisher funds already in escrow.
+
+### 2–4 minute demo script
+
+1. **0:00–0:30** — Show the network, funded escrow, epoch 1, and the trusted-operator badge.
+2. **0:30–1:10** — Pick an agent, publisher, and page. Run a single crawl and open the 402 challenge, signed retry, and 200 receipt/acknowledgement in the inspector.
+3. **1:10–2:00** — Run 50 crawls and show repeated requests accumulating in the same matrix cells, along with local preconfirmation latency.
+4. **2:00–3:00** — Close the epoch. Compare per-page payments to one Merkle close (excluding claim transactions), then show both roots, open a proof, claim one publisher, and batch the rest. Use HashScan when on Testnet; use transaction hashes on Anvil.
+5. **3:00–3:30** — Recap the trusted-operator model and distinguish the local reference benchmark from the live gateway metrics.
+
+**AI assistance disclosure:** Devin (AI software engineering) assisted with design research, implementation, tests, and documentation for the hackathon gateway. The original benchmark and its reported numbers are credited separately above.
+
+---
+
 # Micropayment Settlement Benchmark
 
 This performance-engineering project compares three required ways to process high-volume micropayments, with a fourth gated on feasibility:

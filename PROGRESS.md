@@ -52,6 +52,38 @@ Handoff snapshot, 2026-12-01. Every number below is a shared Linux cloud-agent V
 
 Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. After review, the owner decides whether E7 or settlement sharding is next.
 
+## Hedera Gateway Milestone 1 — Steps 1–2
+
+- On `hedera-gateway`, added the MIT license, copied the gateway design, and exposed `Prepared::signed_request` without changing the client outcome API. Added the native-HBAR escrow and replaceable operator verifier with dependency-free Foundry tests.
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed. `cargo test --workspace` failed in the known timing-sensitive saturation test (31 passed, 1 failed; queue-slope bound above tolerance). `cargo test -p payments-client` passed all 3 tests, and `cargo test --workspace -- --test-threads=1` passed all 113 tests.
+- In `contracts/`, `forge fmt --check` passed and `forge test -vv` passed all 10 tests, including the printed Hedera chain-ID 296 Merkle vector. Cast ABI encoding and Keccak hashing reproduced both leaves and the root.
+- No account funded or contract deployed. The Hedera Faucet API requires a Portal personal access token; the web faucet is a manual alternative. Next: build the durable gateway admission/receipt flow, then verify the deposit conversion and claim flow on Testnet.
+
+## Hedera Gateway Milestone 1 — Task 3
+
+- Added the `payments-gateway` workspace crate with an epoch-pinned registry, fsynced JSONL, sequential Commonware admission and close validation, x402 v2 HTTP transport with the custom `bajillion-v1` binding, and native-value Merkle settlement. No changes to benchmark or engine behavior.
+- Run the local mock demo with `BAJILLION_OPERATOR_KEY` and `BAJILLION_DEMO_SEED` set to distinct locally generated 32-byte hex values, then `cargo run -p payments-gateway`. Keep the same keys, namespace, and journal path on restart. Default bind: `127.0.0.1:3000`; optional settings: `BAJILLION_NAMESPACE`, `BAJILLION_BIND`, `BAJILLION_JOURNAL`. The local-only controls are not production authentication.
+- For deployed escrow, configure `BAJILLION_ESCROW`, `BAJILLION_EVM_KEY`, and `BAJILLION_PAYOUTS` (five comma-separated EVM addresses, in publisher order: city-desk, field-notes, market-wire, science-review, tech-brief). `BAJILLION_CHAIN_ID` and `BAJILLION_RPC_URL` default to Hedera Testnet. Fund the escrow through `deposit()` before closing.
+- `cargo test -p payments-gateway`: 5 passed. Anvil compiled and deployed both contracts, deposited native value, served 50 signed paid crawls across five publishers, committed 600 units, reconciled a journal interrupted before recording root commitment, verified exact single/batch payout balance increases, and rejected a duplicate claim. The x402 test verified the Commonware receipt and identical page/header on retry after reopening the journal.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `git diff --check` passed. `forge test -vv` in `contracts/`: 10 passed. `cargo test --workspace` stopped in the previously observed benchmark saturation test (31 passed, 1 failed; queue slope 68.18 vs limit 12.23, with correctness passing).
+- `cargo test --workspace -- --test-threads=1`: 118 passed, 0 failed, including the gateway and local Anvil integration.
+- An empty close leaves the next sequential on-chain epoch available. Agent budgets do not replenish automatically. A receipt proves the signed cumulative payment, not an on-chain payout or the page URL. The mock settlement state is process-local; use the EVM adapter for settlement recovery across processes. The journal is single-writer with no compaction. Settlement queries rely on RPC event indexing, and a retry may rebroadcast the same frozen manifest when no root is visible, not a different root.
+- Live Hedera deposits, payouts, HashScan links, and the design's local latency target were not verified. Next: Task 4 Live Crawl Matrix UI and a funded Hedera Testnet acceptance run; HCS and committee validation remain out of scope.
+
+## Hedera Gateway Milestone 1 — Tasks 4–5
+
+- Added the embedded Live Crawl Matrix, real signed interactive crawl inspector, live escrow balance and local preconfirmation metric, committed-close compression, and single/batch claim controls. The latency metric covers gateway work through journal sync, excluding HTTP and queue wait, and restarts with the process. Claim transaction counts are not included in the close-compression comparison.
+- Prepended an Anvil/Testnet quickstart, scope comparison, demo script, and AI disclosure to `README.md` without changing the benchmark text. Retained tracked `PROGRESS.md`. `bash scripts/demo-anvil.sh` deploys and funds a fresh local escrow and runs the gateway without writing keys to disk.
+- `cargo test -p payments-gateway`: 6 passed, including interactive inspection/state and Anvil payout tests. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, `bash -n scripts/demo-anvil.sh`, and `git diff --check` passed; `forge test`: 10 passed.
+- Verified `GET /` and `GET /api/state` by curl on port 3000 and ran one interactive crawl in Chromium; the inspector displayed the verified receipt and the UI showed an open epoch on funded Anvil. Next: run the demo on funded Hedera Testnet and verify live HashScan links. No Testnet transaction was sent.
+
+## Hedera Gateway Milestone 1 — Testnet deployment
+
+- `cast chain-id --rpc-url https://testnet.hashio.io/api`: 296. `forge create --broadcast --legacy` with the encrypted keystore deployed `OperatorVerifier` and `BajillionEscrow`. `cast send <escrow> 'deposit()' --value 2000000000000000000 --legacy` succeeded and `cast call <escrow> 'unallocatedEscrow()(uint256)'` returned 200000000. Public addresses and evidence links are in `README.md`.
+- Port 3000 switched from Anvil to Testnet. `POST /api/simulate` accepted 25 paid requests in Epoch 1. `POST /api/epochs/close` returned `ROOT_COMMITTED` with 300 tinybars reserved. Both roots matched on-chain getters. `POST /api/epochs/1/claim` for City Desk produced a status-1 receipt with one `PayoutClaimed` event; the recipient balance increased from 0 to 500000000000 weibars (50 tinybars).
+- `POST /api/epochs/1/claim-batch` failed twice with `eth_sendRawTransaction: RPC HTTP error`. Direct Foundry submission returned HTTP 400, `Insufficient funds for transfer`. The four-claim gas estimate was 2790673 and the gas price was 1940000000000 weibars: about 5.41 HBAR estimated before the gateway's 20% margin (about 6.50 HBAR with it), versus a signer balance of 3.23 HBAR. The escrow still reserves all 250 tinybars owed to those publishers. Next: top up the signer to at least 7 HBAR at those gas prices and verify a four-event batch through the existing API.
+- Epoch 2 is open with five accepted crawls. The running gateway journal and receipt evidence are under `/home/ubuntu/bajillion-hedera.TovHlt4o` rather than an OS temporary directory. Mirror Node verified all five successful transactions; HashScan returned HTTP 404 for both transaction pages checked and its Testnet start page from this environment. No protocol or benchmark code changed in this deployment.
+
 ## Current Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.
