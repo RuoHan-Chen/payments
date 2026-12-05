@@ -281,6 +281,73 @@ async fn failing_pending_audit_does_not_block_receipts_or_prior_claims() {
     check_pending_audit_restart(true).await;
 }
 
+#[tokio::test]
+async fn unavailable_remote_quorum_does_not_block_gateway_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pending-close.jsonl");
+    let settlement = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut first = coordinator(&path, settlement.clone());
+    first.recover().await.unwrap();
+    let page = "/crawl/city-desk/article-1";
+    let payment = auth(first.quote("city-desk", page).unwrap(), "first");
+    first.accept("city-desk", page, "first", payment).unwrap();
+    first.close_epoch().await.unwrap().unwrap();
+    let parent = first.da_bundle(1).unwrap();
+    drop(first);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let validator = format!("http://{}", listener.local_addr().unwrap());
+    let rejecting = tokio::spawn(async move {
+        let router = axum::Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+        axum::serve(listener, router).await.unwrap();
+    });
+    let with_remote = || {
+        coordinator(&path, settlement.clone()).with_remote_committee(
+            RemoteCommittee::new([[1; 20], [2; 20], [3; 20]], [&validator; 3]).unwrap(),
+        )
+    };
+    let mut pending = with_remote();
+    pending.recover().await.unwrap();
+    let mut payment = auth(pending.quote("city-desk", page).unwrap(), "second");
+    let payee = key(&registry().publishers["city-desk"].public_key).unwrap();
+    let batch = Map::new([(payee, 10)]).unwrap();
+    let previous = batch.root::<Sha256>();
+    payment.payload.request_b64 = x402::base64(
+        SignedRequest::states::<Sha256>(2, agent().public_key(), batch, None, &previous)
+            .unwrap()
+            .sign(&agent(), &Namespace::new(NAMESPACE))
+            .encode(),
+    );
+    let accepted = pending
+        .accept("city-desk", page, "second", payment.clone())
+        .unwrap();
+    assert!(matches!(
+        pending.close_epoch().await,
+        Err(Error::Conflict("remote validator quorum unavailable"))
+    ));
+    drop(pending);
+
+    let mut restarted = with_remote();
+    restarted.recover().await.unwrap();
+    assert_eq!(restarted.state()["phase"], "VALIDATED");
+    assert_eq!(restarted.state()["epoch"], 2);
+    assert!(settlement.query_epoch_root(2).await.unwrap().is_none());
+    assert!(restarted.quote("city-desk", page).is_err());
+    assert_eq!(restarted.da_bundle(1).unwrap(), parent);
+    assert_eq!(
+        restarted
+            .accept("city-desk", page, "different", payment)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+    assert_eq!(restarted.claim(1, None).await.unwrap().len(), 1);
+    rejecting.abort();
+}
+
 async fn check_pending_audit_restart(configured: bool) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("audit.jsonl");
@@ -934,8 +1001,10 @@ async fn pending_close_rotates_committee_proof_without_republishing_audit() {
     drop(c);
 
     let mut rotated = open(34);
+    rotated.recover().await.unwrap();
+    assert_eq!(rotated.state()["phase"], "SUBMITTED");
     assert!(rotated
-        .recover()
+        .close_epoch()
         .await
         .unwrap_err()
         .to_string()
@@ -1858,6 +1927,19 @@ async fn anvil_publish_and_claim() {
         StatusCode::OK
     );
     app.abort();
+    let _ = app.await;
+    let mut restarted = coordinator(&path, settlement.clone()).with_remote_committee(
+        RemoteCommittee::new(
+            addresses.map(|address| parse_hex(&address).unwrap()),
+            [&urls[0], &urls[1], &urls[2]],
+        )
+        .unwrap(),
+    );
+    restarted.recover().await.unwrap();
+    assert_eq!(restarted.state()["phase"], "SUBMITTED");
+    assert_eq!(restarted.state()["epoch"], 3);
+    assert_eq!(restarted.state()["escrow_halted"], true);
+    assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
 }
 
 async fn anvil_control(
