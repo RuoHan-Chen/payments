@@ -300,14 +300,16 @@ impl EvmMerkleSettlement {
         self.send(calldata("requestForcedWithdraw()", &[]), 0).await
     }
 
-    pub(crate) async fn forced_exit_cutoff(&self) -> Result<Option<u64>> {
+    pub(crate) async fn forced_exit_timing(&self) -> Result<(u64, u64)> {
         let (block, delay) = tokio::try_join!(
             self.rpc("eth_getBlockByNumber", json!(["latest", false])),
             self.call(calldata("forcedWithdrawDelay()", &[])),
         )?;
-        Ok(quantity(&block["timestamp"])?
-            .checked_sub(quantity(&delay)?)
-            .and_then(|cutoff| u64::try_from(cutoff).ok()))
+        let timestamp = u64::try_from(quantity(&block["timestamp"])?)
+            .map_err(|_| Error::Invalid("invalid block timestamp"))?;
+        let delay = u64::try_from(quantity(&delay)?)
+            .map_err(|_| Error::Invalid("invalid forced withdrawal delay"))?;
+        Ok((timestamp, delay))
     }
 
     pub async fn execute_forced_withdraw(&self) -> Result<String> {

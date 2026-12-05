@@ -257,7 +257,11 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
         })
     {
         if let Some(signer) = app.withdrawal_signers.values().next() {
-            state["forced_exit_cutoff"] = json!(signer.forced_exit_cutoff().await.ok().flatten());
+            if let Ok((chain_now, delay)) = signer.forced_exit_timing().await {
+                state["forced_exit_chain_now"] = json!(chain_now);
+                state["forced_exit_delay"] = json!(delay);
+                state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
+            }
         }
     }
     Json(state)
