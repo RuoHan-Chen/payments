@@ -71,6 +71,14 @@ pub fn close_message(manifest: &Manifest, network: &NetworkInfo, da_hash: Option
     if let Some(hash) = da_hash {
         message["daHash"] = json!(display_hex(hash));
     }
+    if network.token.is_some() {
+        message
+            .as_object_mut()
+            .unwrap()
+            .remove("totalPayoutTinybars");
+        message["asset"] = json!(network.asset);
+        message["totalPayoutBaseUnits"] = json!(manifest.total_payout.to_string());
+    }
     message.to_string()
 }
 

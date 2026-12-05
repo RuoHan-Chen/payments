@@ -6,6 +6,7 @@ pub mod da;
 pub mod http;
 pub mod journal;
 pub mod merkle;
+pub mod proxy;
 pub mod registry;
 pub mod settlement;
 pub mod validator;

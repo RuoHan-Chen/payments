@@ -19,6 +19,8 @@ pub struct NetworkInfo {
     pub chain_id: u64,
     pub escrow: Address,
     pub rpc_value_multiplier: u64,
+    pub asset: String,
+    pub token: Option<Address>,
 }
 
 impl NetworkInfo {
@@ -27,7 +29,36 @@ impl NetworkInfo {
             chain_id,
             escrow,
             rpc_value_multiplier: if chain_id == 296 { 10_000_000_000 } else { 1 },
+            asset: "0.0.0".into(),
+            token: None,
         }
+    }
+
+    pub fn with_token(mut self, asset: String, token: Address) -> Result<Self> {
+        let matches_id = || {
+            let mut parts = asset.split('.');
+            let shard: u32 = parts.next()?.parse().ok()?;
+            let realm: u64 = parts.next()?.parse().ok()?;
+            let number: u64 = parts.next()?.parse().ok()?;
+            (number != 0 && parts.next().is_none()).then(|| {
+                [
+                    &shard.to_be_bytes()[..],
+                    &realm.to_be_bytes(),
+                    &number.to_be_bytes(),
+                ]
+                .concat()
+                    == token
+            })
+        };
+        if token == [0; 20]
+            || !(parse_hex::<20>(&asset).ok() == Some(token) || matches_id() == Some(true))
+        {
+            return Err(Error::Invalid("asset does not match token address"));
+        }
+        self.asset = asset;
+        self.token = Some(token);
+        self.rpc_value_multiplier = 1;
+        Ok(self)
     }
 
     pub fn rpc_value(&self, tinybars: u64) -> u128 {
@@ -264,23 +295,49 @@ impl EvmMerkleSettlement {
         {
             return Err(Error::Invalid("escrow has no deployed bytecode"));
         }
+        let configured = adapter.rpc_with_legacy_fallback(
+            "eth_call",
+            json!([{"to":display_hex(&adapter.info.escrow),"data":display_hex(&calldata("token()", &[]))}, "latest"]),
+            adapter.info.token.is_none(),
+        ).await?;
+        if let Some(token) = adapter.info.token {
+            if parse_hex::<32>(configured.as_str().unwrap_or_default())? != address_word(token) {
+                return Err(Error::Conflict("escrow token does not match configuration"));
+            }
+        } else if configured != "0x" {
+            return Err(Error::Conflict("token escrow requires asset configuration"));
+        }
         Ok(adapter)
     }
 
-    pub async fn deposit(&self, tinybars: u64) -> Result<String> {
-        if tinybars == 0 {
+    pub async fn deposit(&self, amount: u64) -> Result<String> {
+        if amount == 0 {
             return Err(Error::Invalid("zero deposit"));
         }
-        self.send(calldata("deposit()", &[]), self.info.rpc_value(tinybars))
-            .await
+        if self.info.token.is_some() {
+            self.send(calldata("deposit(uint256)", &[word(amount)]), 0)
+                .await
+        } else {
+            self.send(calldata("deposit()", &[]), self.info.rpc_value(amount))
+                .await
+        }
     }
 
-    pub async fn deposit_for(&self, payer: Address, tinybars: u64) -> Result<String> {
-        self.send(
-            calldata("depositFor(address)", &[address_word(payer)]),
-            self.info.rpc_value(tinybars),
-        )
-        .await
+    pub async fn deposit_for(&self, payer: Address, amount: u64) -> Result<String> {
+        let payer = address_word(payer);
+        if self.info.token.is_some() {
+            self.send(
+                calldata("depositFor(address,uint256)", &[payer, word(amount)]),
+                0,
+            )
+            .await
+        } else {
+            self.send(
+                calldata("depositFor(address)", &[payer]),
+                self.info.rpc_value(amount),
+            )
+            .await
+        }
     }
 
     pub fn sender(&self) -> Address {
@@ -317,6 +374,17 @@ impl EvmMerkleSettlement {
     }
 
     pub async fn account_balance(&self, account: Address) -> Result<u64> {
+        if let Some(token) = self.info.token {
+            let data = calldata("balanceOf(address)", &[address_word(account)]);
+            return saturated_balance(
+                &self
+                    .rpc(
+                        "eth_call",
+                        json!([{"to": display_hex(&token), "data":display_hex(&data)}, "latest"]),
+                    )
+                    .await?,
+            );
+        }
         self.info.tinybars(
             self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
                 .await?,
@@ -589,9 +657,7 @@ impl SettlementAdapter for EvmMerkleSettlement {
     }
 
     async fn escrow_balance(&self) -> Result<u64> {
-        quantity(&self.call(calldata("unallocatedEscrow()", &[])).await?)?
-            .try_into()
-            .map_err(|_| Error::Invalid("escrow exceeds u64 tinybars"))
+        saturated_balance(&self.call(calldata("unallocatedEscrow()", &[])).await?)
     }
 
     async fn escrow_halted(&self) -> Result<bool> {
@@ -619,15 +685,12 @@ impl SettlementAdapter for EvmMerkleSettlement {
             self.call(calldata("claimableWithdrawals(address)", &args)),
         )?;
         let soft = parse_hex::<96>(soft.as_str().unwrap_or_default())?;
-        let amount = |value| {
-            u64::try_from(quantity(value)?)
-                .map_err(|_| Error::Invalid("payer escrow quantity exceeds u64"))
-        };
         Ok(Some(PayerEscrow {
-            balance: amount(&balance)?,
-            soft_amount: amount(&json!(display_hex(&soft[..32])))?,
-            forced_at: amount(&forced)?,
-            claimable: amount(&claimable)?,
+            balance: saturated_balance(&balance)?,
+            soft_amount: saturated_balance(&json!(display_hex(&soft[..32])))?,
+            forced_at: u64::try_from(quantity(&forced)?)
+                .map_err(|_| Error::Invalid("forced withdrawal timestamp exceeds u64"))?,
+            claimable: saturated_balance(&claimable)?,
         }))
     }
 
@@ -678,6 +741,27 @@ fn quantity(value: &Value) -> Result<u128> {
         .and_then(|s| u128::from_str_radix(s, 16).ok())
         .ok_or_else(|| Error::Settlement("invalid RPC quantity".into()))
 }
+
+fn saturated_balance(value: &Value) -> Result<u64> {
+    let raw = value
+        .as_str()
+        .and_then(|s| s.strip_prefix("0x"))
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| Error::Settlement("invalid RPC balance".into()))?;
+    let significant = raw.trim_start_matches('0');
+    if significant.len() > 16 {
+        return Ok(u64::MAX);
+    }
+    u64::from_str_radix(
+        if significant.is_empty() {
+            "0"
+        } else {
+            significant
+        },
+        16,
+    )
+    .map_err(|_| Error::Settlement("invalid RPC balance".into()))
+}
 pub(crate) fn word(value: u64) -> Hash {
     wide(u128::from(value))
 }
@@ -700,6 +784,124 @@ fn calldata(signature: &str, words: &[Hash]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamps_escrow_balances_to_admission_capacity() {
+        assert_eq!(saturated_balance(&json!("0x0000")).unwrap(), 0);
+        assert_eq!(
+            saturated_balance(&json!("0x8000000000000000")).unwrap(),
+            1 << 63
+        );
+        assert_eq!(
+            saturated_balance(&json!(format!("0x{:064x}", 19_000_000_000_000_000_000u128)))
+                .unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!("0xffffffffffffffff")).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!("0x10000000000000000")).unwrap(),
+            u64::MAX
+        );
+        assert_eq!(
+            saturated_balance(&json!(format!("0x{}", "f".repeat(64)))).unwrap(),
+            u64::MAX
+        );
+        assert!(saturated_balance(&json!("0x1000000000000000g")).is_err());
+        assert!(saturated_balance(&json!(format!("0x{}", "f".repeat(65)))).is_err());
+    }
+
+    #[tokio::test]
+    async fn saturates_aggregate_and_payer_token_balance_reads() {
+        use axum::{routing::post, Json, Router};
+
+        let token = [1; 20];
+        let escrow = [2; 20];
+        let payer = [3; 20];
+        let large_balance = wide(19_000_000_000_000_000_000);
+        let maximal_balance = [u8::MAX; 32];
+        let soft = [large_balance, word(2), word(3)].concat();
+        let results = BTreeMap::from([
+            (
+                display_hex(&calldata("token()", &[])),
+                (escrow, display_hex(&address_word(token))),
+            ),
+            (
+                display_hex(&calldata("unallocatedEscrow()", &[])),
+                (escrow, display_hex(&maximal_balance)),
+            ),
+            (
+                display_hex(&calldata("payerEscrow(address)", &[address_word(payer)])),
+                (escrow, display_hex(&large_balance)),
+            ),
+            (
+                display_hex(&calldata(
+                    "softWithdrawals(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&soft)),
+            ),
+            (
+                display_hex(&calldata(
+                    "forcedWithdrawRequestedAt(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&word(42))),
+            ),
+            (
+                display_hex(&calldata(
+                    "claimableWithdrawals(address)",
+                    &[address_word(payer)],
+                )),
+                (escrow, display_hex(&large_balance)),
+            ),
+            (
+                display_hex(&calldata("balanceOf(address)", &[address_word(payer)])),
+                (token, display_hex(&maximal_balance)),
+            ),
+        ]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let router = Router::new().route(
+                "/",
+                post(move |Json(request): Json<Value>| {
+                    let result = match request["method"].as_str().unwrap() {
+                        "eth_chainId" => "0x128",
+                        "eth_getCode" => "0x01",
+                        "eth_call" => {
+                            let call = &request["params"][0];
+                            let (to, result) = &results[call["data"].as_str().unwrap()];
+                            assert_eq!(call["to"], display_hex(to));
+                            result
+                        }
+                        _ => panic!("unexpected RPC request: {request}"),
+                    };
+                    let response =
+                        Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+                    async move { response }
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let network = NetworkInfo::new(296, escrow)
+            .with_token(display_hex(&token), token)
+            .unwrap();
+        let settlement = EvmMerkleSettlement::connect(url, network, [1; 32])
+            .await
+            .unwrap();
+        assert_eq!(settlement.escrow_balance().await.unwrap(), u64::MAX);
+        assert_eq!(settlement.account_balance(payer).await.unwrap(), u64::MAX);
+        let funding = settlement.payer_escrow(payer).await.unwrap().unwrap();
+        assert_eq!(funding.balance, u64::MAX);
+        assert_eq!(funding.soft_amount, u64::MAX);
+        assert_eq!(funding.claimable, u64::MAX);
+        assert_eq!(funding.forced_at, 42);
+        server.abort();
+    }
 
     #[test]
     fn converts_hedera_weibars_only_at_rpc_boundary() {

@@ -34,6 +34,8 @@ pub struct ClearingContext {
     pub operator: [u8; 32],
     pub namespace: String,
     pub registry_snapshot: Registry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_asset: Option<String>,
 }
 
 impl DaCloseBundle {

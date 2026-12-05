@@ -12,6 +12,7 @@ use payments_gateway::{
     http::{router, App},
     merkle::keccak,
     parse_hex,
+    proxy::Upstreams,
     registry::{key, key_bytes, Agent, Publisher, Registry},
     settlement::{
         EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, PayerEscrow,
@@ -474,6 +475,118 @@ async fn check_pending_audit_restart(configured: bool) {
 
 async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
     serve_with_payer(c, None).await
+}
+
+#[tokio::test]
+async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
+    use axum::{
+        extract::OriginalUri,
+        http::{header, HeaderMap, HeaderValue},
+        routing::get,
+        Router,
+    };
+
+    const GZIP_BODY: &str =
+        "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mapping = format!("city-desk=http://{}", upstream.local_addr().unwrap());
+    let upstream_task = tokio::spawn(async move {
+        let handler = |OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
+            assert!(!headers.contains_key(x402::SIGNATURE));
+            assert!(!headers.contains_key("cookie"));
+            assert!(!headers.contains_key("authorization"));
+            assert_eq!(headers["accept-encoding"], "identity");
+            let mut response_headers = HeaderMap::new();
+            response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            response_headers.insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
+            let body = if uri == "/news/today?edition=one" {
+                response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                hex::decode(GZIP_BODY).unwrap()
+            } else {
+                uri.to_string().into_bytes()
+            };
+            (StatusCode::CREATED, response_headers, body)
+        };
+        axum::serve(upstream, Router::new().route("/{*page}", get(handler)))
+            .await
+            .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), mock);
+    c.recover().await.unwrap();
+    let mapping = Upstreams::configured(&mapping, c.registry()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_upstreams(mapping);
+    let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+    let client = Client::builder().no_gzip().build().unwrap();
+    let url = format!("{origin}/crawl/city-desk/news/today?edition=one");
+    let challenge = client.get(&url).send().await.unwrap();
+    assert_eq!(challenge.status(), StatusCode::PAYMENT_REQUIRED);
+    let quote: Challenge =
+        x402::decode(challenge.headers()[x402::REQUIRED].to_str().unwrap()).unwrap();
+    let payment = x402::encode(&auth(quote.accepts[0].clone(), "proxy")).unwrap();
+    let retry = |url| client.get(url).header(x402::SIGNATURE, &payment);
+    assert!(retry(url.replace("one", "two"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_client_error());
+    let response = retry(url)
+        .header("cookie", "private=1")
+        .header("authorization", "Bearer private")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()["content-type"], "text/plain");
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    assert!(!response.headers().contains_key("set-cookie"));
+    let receipt: PaymentResponse =
+        x402::decode(response.headers()[x402::RESPONSE].to_str().unwrap()).unwrap();
+    assert!(receipt.success);
+    assert_eq!(hex::encode(response.bytes().await.unwrap()), GZIP_BODY);
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["stats"]["epochCrawls"], 1);
+    assert_eq!(
+        state["recent_crawls"][0]["path"],
+        "/crawl/city-desk/news/today"
+    );
+    let trace: Value = client
+        .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trace["receiptVerified"], true);
+    assert_eq!(trace["receipt"]["cumulativeAmount"], "20");
+    gateway.abort();
+    upstream_task.abort();
 }
 
 async fn serve_with_payer(
@@ -1209,10 +1322,12 @@ async fn deploy(
     contract: &str,
     constructor: &str,
 ) -> Address {
-    let artifact: Value = serde_json::from_slice(
-        &std::fs::read(output.join(format!("{contract}.sol/{contract}.json"))).unwrap(),
-    )
-    .unwrap();
+    let artifact_path = match contract.split_once(':') {
+        Some((source, name)) => format!("{source}/{name}.json"),
+        None => format!("{contract}.sol/{contract}.json"),
+    };
+    let artifact: Value =
+        serde_json::from_slice(&std::fs::read(output.join(artifact_path)).unwrap()).unwrap();
     let code = artifact["bytecode"]["object"].as_str().unwrap();
     let data = format!("{code}{constructor}");
     let hash = rpc(
@@ -1307,6 +1422,16 @@ async fn anvil_publish_and_claim() {
         &out,
         "OperatorVerifier",
         &format!("{:0>64}", hex::encode(evm_operator)),
+    )
+    .await;
+    verify_token_escrow_on_anvil(
+        &client,
+        &url,
+        deployer,
+        &out,
+        verifier,
+        signing_key,
+        evm_operator,
     )
     .await;
     let escrow = deploy(
@@ -1940,6 +2065,88 @@ async fn anvil_publish_and_claim() {
     assert_eq!(restarted.state()["epoch"], 3);
     assert_eq!(restarted.state()["escrow_halted"], true);
     assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
+}
+
+async fn verify_token_escrow_on_anvil(
+    client: &Client,
+    url: &str,
+    deployer: &str,
+    out: &Path,
+    verifier: Address,
+    signing_key: [u8; 32],
+    sender: Address,
+) {
+    let token = deploy(
+        client,
+        url,
+        deployer,
+        out,
+        "BajillionTokenEscrow.t.sol:MockUSDC",
+        "",
+    )
+    .await;
+    let escrow = deploy(
+        client,
+        url,
+        deployer,
+        out,
+        "BajillionTokenEscrow",
+        &format!(
+            "{:0>64}{:064x}{:0>64}",
+            hex::encode(verifier),
+            60,
+            hex::encode(token)
+        ),
+    )
+    .await;
+    let calldata = format!(
+        "0x{}{:0>64}{:0>64}{:064x}",
+        hex::encode(&keccak(b"mintAndApprove(address,address,uint256)")[..4]),
+        hex::encode(sender),
+        hex::encode(escrow),
+        20_000
+    );
+    let hash = rpc(
+        client,
+        url,
+        "eth_sendTransaction",
+        json!([{"from":deployer,"to":display_hex(&token),"data":calldata}]),
+    )
+    .await;
+    assert_eq!(
+        rpc(client, url, "eth_getTransactionReceipt", json!([hash])).await["status"],
+        "0x1"
+    );
+    let info = NetworkInfo::new(31337, escrow)
+        .with_token(display_hex(&token), token)
+        .unwrap();
+    let settlement = Arc::new(
+        EvmMerkleSettlement::connect(url.into(), info, signing_key)
+            .await
+            .unwrap(),
+    );
+    settlement
+        .deposit_for(payer_address(), 10_000)
+        .await
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut c = coordinator(&root.path().join("token.jsonl"), settlement.clone());
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/token").unwrap();
+    assert_eq!(quote.asset, display_hex(&token));
+    assert_eq!(quote.amount, "10");
+    c.accept("city-desk", "/token", "paid", auth(quote, "token"))
+        .unwrap();
+    let (manifest, _) = c.close_epoch().await.unwrap().unwrap();
+    assert_eq!(manifest.total_payout, 10);
+    assert_eq!(c.claim(1, Some("city-desk")).await.unwrap().len(), 1);
+    assert_eq!(
+        settlement
+            .account_balance(registry().publishers["city-desk"].payout)
+            .await
+            .unwrap(),
+        10
+    );
 }
 
 async fn anvil_control(

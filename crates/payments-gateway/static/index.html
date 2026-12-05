@@ -84,12 +84,13 @@ let busy = false, refreshing = false, lastSnapshot = '';
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 const fmt = n => BigInt(n).toLocaleString('en-US');
 function hbar(n){const t=BigInt(n), f=String(t%100000000n).padStart(8,'0').replace(/0+$/,'');return fmt(t/100000000n)+(f?'.'+f:'')}
-function units(n){return fmt(n)+' tinybars · '+hbar(n)+' HBAR'}
+let asset='0.0.0';
+function units(n){return asset==='0.0.0'?fmt(n)+' tinybars · '+hbar(n)+' HBAR':fmt(n)+' base units ('+asset+')'}
 function link(text,url){if(!url)return el('code',text);const a=el('a',text);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
 function details(title,data,open=false){const d=el('details');d.open=open;d.append(el('summary',title),el('pre',JSON.stringify(data,null,2)));return d}
 function options(id, entries){const select=$(id), prev=select.value;if(select.options.length)return;for(const entry of entries){const o=el('option',entry.name);o.value=entry.id;select.append(o)}if(prev)select.value=prev}
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
-function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.append(el('strong',fmt(c.amountTinybars)+' tb'),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
+function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
 function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&(s.forced_exit_chain_now!=null&&s.forced_exit_delay!=null?e.forcedAt+s.forced_exit_delay<=Math.max(s.forced_exit_chain_now,Math.floor(Date.now()/1000)):s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff)}
 function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
@@ -119,13 +120,13 @@ if(e.committee){
 const status=el('div',null,'row'), validators=e.committee.validators||e.committee.signers.map(address=>({address,mode:'local',status:'signed'}));
 for(const v of validators)status.append(el('span',v.mode+' · '+v.status+' · '+v.address,'badge'));
 roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' Validators Co-Signed',e.committee.signers),status)}
-const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),el('small',p.publisher,'mono'));r.insertCell().textContent=fmt(p.amountTinybars)+' tb';
+const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),el('small',p.publisher,'mono'));r.insertCell().textContent=units(p.amountTinybars);
 const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
 const status=r.insertCell();status.append(el('strong',p.status,p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>run('/api/epochs/'+e.epoch+'/claim',{publisherId:p.publisherIds[0]},r=>'Claim paid · '+r.txHashes.length+' transaction(s)'),p.status==='PAID'))}
 const scroll=el('div',null,'scroll');scroll.append(t);box.append(scroll);dst.append(box)}}
 function renderRecent(rows){const dst=$('recent');if(!rows.length)return;const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
 for(const r of rows){const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{ '402 PAYMENT-REQUIRED':r.paymentRequired,'200 PAYMENT-RESPONSE':r.paymentResponse});d.className='log-item';d.dataset.key=r.paymentResponse.commitmentId;d.open=saved.has(d.dataset.key);dst.append(d)}}
-function render(s){const hedera=s.chain_id===296;
+function render(s){const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
 $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_address,hedera?s.hashscan_base_url+'/contract/'+s.escrow_address:null));
 $('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));

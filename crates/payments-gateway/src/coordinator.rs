@@ -123,6 +123,7 @@ impl Coordinator {
             namespace_hash: digest(namespace),
             chain_id: network.chain_id,
             escrow: network.escrow,
+            token_asset: network.token.map(|_| network.asset.clone()),
         };
         let mut this = Self {
             journal,
@@ -199,6 +200,7 @@ impl Coordinator {
             operator: self.config.operator,
             namespace: x402::base64(&self.namespace_bytes),
             registry_snapshot: self.registry().clone(),
+            token_asset: self.config.token_asset.clone(),
         }
     }
 
@@ -394,7 +396,7 @@ impl Coordinator {
         let accepted = Requirements {
             scheme: x402::SCHEME.into(),
             network: x402::NETWORK.into(),
-            asset: "0.0.0".into(),
+            asset: self.settlement.network_info().asset.clone(),
             amount: p.price_tinybars.to_string(),
             pay_to: display_hex(&p.payout),
             max_timeout_seconds: QUOTE_LIFETIME,
@@ -582,8 +584,12 @@ impl Coordinator {
             if self.recent_crawls.len() == 10 {
                 self.recent_crawls.pop_back();
             }
+            let path = quote
+                .page
+                .split_once('?')
+                .map_or(quote.page.as_str(), |(path, _)| path);
             self.recent_crawls.push_front(json!({
-                "agentId":record.agent,"publisherId":record.publisher,"path":quote.page,
+                "agentId":record.agent,"publisherId":record.publisher,"path":path,
                 "paymentRequired":{"x402Version":2,"accepts":[quote.accepted]},
                 "paymentResponse":response,
             }));
@@ -1307,6 +1313,7 @@ impl Coordinator {
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
+        "asset":network.asset,
         "escrow_halted":self.escrow_halted,
         "verifier_mode":if self.committee.is_some() || self.remote_committee.is_some() {"committee-2-of-3"} else {"operator"},
         "committee_mode":if self.remote_committee.is_some() {"remote"} else {"local"},
