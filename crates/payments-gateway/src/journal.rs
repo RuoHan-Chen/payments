@@ -54,6 +54,8 @@ pub enum Event {
     Accepted(Accepted),
     Frozen {
         epoch: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lane_cutoff: Option<Vec<u64>>,
     },
     Validated {
         manifest: Manifest,

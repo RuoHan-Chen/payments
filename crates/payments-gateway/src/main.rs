@@ -195,13 +195,28 @@ async fn main() -> Result<()> {
         Err(env::VarError::NotPresent) => Arc::new(NoopAuditSink),
         Err(_) => return Err(Error::Invalid("invalid BAJILLION_HCS_TOPIC_ID")),
     };
-    let mut coordinator = Coordinator::open(
+    let lanes = match env::var("BAJILLION_ENGINE_LANES") {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|&count| count > 0)
+            .ok_or(Error::Invalid("BAJILLION_ENGINE_LANES must be at least 1"))?,
+        Err(env::VarError::NotPresent) => payments_gateway::coordinator::DEFAULT_ENGINE_LANES,
+        Err(_) => return Err(Error::Invalid("invalid BAJILLION_ENGINE_LANES")),
+    };
+    let wal_dir = journal
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("lanes");
+    let mut coordinator = Coordinator::open_with_engine(
         &journal,
         registry,
         operator,
         namespace.as_bytes(),
         settlement,
         audit,
+        lanes,
+        wal_dir,
     )?;
     if let Ok(urls) = env::var("BAJILLION_VALIDATOR_URLS") {
         if env::var_os("BAJILLION_VALIDATOR_KEYS").is_some() {

@@ -1,5 +1,5 @@
 use crate::{
-    coordinator::{Coordinator, PaymentReceipt},
+    coordinator::{Admission, Coordinator, PaymentReceipt},
     display_hex,
     registry::key,
     settlement::EvmMerkleSettlement,
@@ -24,11 +24,15 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{sync::Mutex, task::JoinSet};
+use tokio::{
+    sync::{Mutex, RwLock},
+    task::JoinSet,
+};
 
 #[derive(Clone)]
 pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
+    admissions: Arc<RwLock<()>>,
     origin: String,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
@@ -78,6 +82,7 @@ impl App {
             .map_err(|_| Error::Invalid("could not initialize crawler client"))?;
         Ok(Self {
             coordinator: Arc::new(Mutex::new(coordinator)),
+            admissions: Arc::default(),
             origin: origin.trim_end_matches('/').into(),
             sim: Arc::new(Simulator {
                 keys,
@@ -250,8 +255,16 @@ async fn crawl(
                     .to_str()
                     .map_err(|_| Error::Invalid("invalid payment signature header"))?,
             )?;
-            let record = coordinator.accept(&publisher, path, &article, auth)?;
             drop(coordinator);
+            let record = tokio::spawn(admit(
+                app.clone(),
+                publisher.clone(),
+                path.to_owned(),
+                article,
+                auth,
+            ))
+            .await
+            .map_err(|_| Error::Conflict("payment admission task unavailable"))??;
             let response = if let Some(upstream) = upstream {
                 upstream
                     .get(&publisher, &format!("/{raw_page}"), uri.query())
@@ -260,6 +273,44 @@ async fn crawl(
                 Html(record.page).into_response()
             };
             with_header(response, x402::RESPONSE, &record.payment_response)
+        }
+    }
+}
+
+async fn admit(
+    app: App,
+    publisher: String,
+    path: String,
+    article: String,
+    auth: Authorization,
+) -> Result<crate::journal::Accepted> {
+    let _admissions = app.admissions.read().await;
+    loop {
+        let admission =
+            app.coordinator
+                .lock()
+                .await
+                .reserve(&publisher, &path, &article, auth.clone())?;
+        match admission {
+            Admission::Replay(record) => return Ok(*record),
+            Admission::Pending(mut ready) => {
+                let _ = ready.changed().await;
+            }
+            Admission::Reserved(reservation) => {
+                let key = auth.payload.idempotency_key.clone();
+                let (key, started, result) =
+                    tokio::task::spawn_blocking(move || reservation.dispatch())
+                        .await
+                        .unwrap_or_else(|_| {
+                            (
+                                key,
+                                Instant::now(),
+                                Err(std::io::Error::other("payment lane dispatch unavailable")
+                                    .into()),
+                            )
+                        });
+                return app.coordinator.lock().await.publish(&key, started, result);
+            }
         }
     }
 }
@@ -358,6 +409,7 @@ async fn withdraw(
         .withdrawal_signers
         .get(&agent)
         .ok_or(Error::NotFound("withdrawal demo signer"))?;
+    let _fence = app.admissions.write().await;
     let mut coordinator = app.coordinator.lock().await;
     let hash = match request {
         Withdrawal::Soft { amount } => {
@@ -397,6 +449,7 @@ async fn attest_challenge(
 }
 
 async fn close_epoch(State(app): State<App>) -> Result<impl IntoResponse> {
+    let _fence = app.admissions.write().await;
     let result = app.coordinator.lock().await.close_epoch().await?;
     Ok(Json(match result {
         Some((manifest, hash)) => {
