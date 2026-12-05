@@ -78,6 +78,19 @@ contract BajillionEscrowTest {
         require(ALICE.balance == before + AMOUNT);
     }
 
+    function testSeparateOperatorCannotHaltEscrow() public {
+        escrow.deposit{value: TOTAL}();
+        _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        bytes32 proofHash = keccak256("omission");
+        vm.expectRevert(BajillionEscrow.InvalidChallenge.selector);
+        vm.prank(OPERATOR);
+        escrow.haltWithChallenge(1, proofHash, "");
+        require(!escrow.halted());
+        vm.prank(OWNER);
+        escrow.haltWithChallenge(1, proofHash, "");
+        require(escrow.halted());
+    }
+
     function testCloseEpochStoresRootsAndReservesFunds() public {
         escrow.deposit{value: TOTAL}();
         bytes32 root = _leaf(ALICE, AMOUNT);
