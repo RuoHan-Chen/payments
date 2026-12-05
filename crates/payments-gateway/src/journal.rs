@@ -50,6 +50,9 @@ pub enum Event {
         epoch: u64,
         config: Config,
     },
+    EngineWalInitialized {
+        lanes: usize,
+    },
     Quoted(Quote),
     Accepted(Accepted),
     Frozen {

@@ -28,6 +28,7 @@ pub struct LiveEngineConfig {
     pub namespace: Vec<u8>,
     pub lanes: usize,
     pub wal_dir: PathBuf,
+    pub require_existing_wal: bool,
 }
 
 #[derive(Debug)]
@@ -327,7 +328,16 @@ impl LiveEngine {
                 "at least one live lane is required",
             ));
         }
-        fs::create_dir_all(&config.wal_dir)?;
+        if !config.require_existing_wal {
+            fs::create_dir_all(&config.wal_dir)?;
+        }
+        let wal_directory = File::open(&config.wal_dir).map_err(|error| {
+            if config.require_existing_wal && error.kind() == io::ErrorKind::NotFound {
+                missing_wal(&config.wal_dir)
+            } else {
+                error
+            }
+        })?;
         File::open(
             config
                 .wal_dir
@@ -347,6 +357,9 @@ impl LiveEngine {
                 ))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if config.require_existing_wal {
+                    return Err(missing_wal(&layout));
+                }
                 create = true;
             }
             Err(e) => return Err(e),
@@ -354,8 +367,14 @@ impl LiveEngine {
         let mut wals = Vec::with_capacity(config.lanes);
         let mut records = Vec::with_capacity(config.lanes);
         for id in 0..config.lanes {
-            let (wal, recovered) =
-                LaneWal::recover(&config.wal_dir.join(format!("lane-{id}.wal.jsonl")), create)?;
+            let path = config.wal_dir.join(format!("lane-{id}.wal.jsonl"));
+            let (wal, recovered) = LaneWal::recover(&path, create).map_err(|error| {
+                if !create && error.kind() == io::ErrorKind::NotFound {
+                    missing_wal(&path)
+                } else {
+                    error
+                }
+            })?;
             wals.push(wal);
             records.push(recovered);
         }
@@ -365,8 +384,8 @@ impl LiveEngine {
             write!(file, "{}", config.lanes)?;
             file.sync_all()?;
             fs::rename(temp, layout)?;
-            File::open(&config.wal_dir)?.sync_all()?;
         }
+        wal_directory.sync_all()?;
         Ok(Recovery {
             config,
             wals,
@@ -455,6 +474,13 @@ impl LiveEngine {
     }
 }
 
+fn missing_wal(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("required lane WAL storage is missing: {}", path.display()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +494,7 @@ mod tests {
             namespace: b"live-engine-test".to_vec(),
             lanes: 4,
             wal_dir: dir.path().join("lanes"),
+            require_existing_wal: false,
         };
         let sender = PrivateKey::from_seed(21);
         let payer = sender.public_key();

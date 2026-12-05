@@ -825,6 +825,73 @@ async fn sharded_http_admission_and_close_match_single_lane() {
 }
 
 #[tokio::test]
+async fn open_epoch_requires_initialized_lane_wal_storage() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join("journal.jsonl");
+    let lanes = root.path().join("lanes");
+    let open = || {
+        Coordinator::open_with_engine(
+            &journal,
+            registry(),
+            operator(),
+            NAMESPACE,
+            Arc::new(MockSettlementAdapter::new(
+                NetworkInfo::new(31337, [1; 20]),
+                1000,
+            )),
+            Arc::new(NoopAuditSink),
+            4,
+            lanes.clone(),
+        )
+    };
+    let mut c = open().unwrap();
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    let payment = auth(quote, "first");
+    let paid = c
+        .accept("city-desk", "/page", "paid", payment.clone())
+        .unwrap();
+    drop(c);
+
+    let journal_contents = std::fs::read_to_string(&journal).unwrap();
+    assert!(journal_contents.contains("\"event\":\"ENGINE_WAL_INITIALIZED\""));
+    assert!(!journal_contents.contains("\"event\":\"FROZEN\""));
+    for path in [
+        lanes.join("layout"),
+        lanes.join("lane-0.wal.jsonl"),
+        lanes.clone(),
+    ] {
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        match open() {
+            Err(Error::Io(err)) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+                assert!(err.to_string().contains(&format!(
+                    "required lane WAL storage is missing: {}",
+                    path.display()
+                )));
+            }
+            _ => panic!(
+                "opened gateway without required WAL path {}",
+                path.display()
+            ),
+        }
+        assert!(!path.exists());
+        std::fs::rename(backup, path).unwrap();
+    }
+
+    let mut restored = open().unwrap();
+    assert_eq!(
+        restored
+            .accept("city-desk", "/page", "", payment)
+            .unwrap()
+            .payment_response,
+        paid.payment_response,
+    );
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), journal_contents);
+}
+
+#[tokio::test]
 async fn retried_requests_once() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("journal.jsonl");
