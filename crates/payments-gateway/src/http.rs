@@ -32,6 +32,7 @@ pub struct App {
     origin: String,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
+    upstreams: Option<Arc<crate::proxy::Upstreams>>,
 }
 
 struct Simulator {
@@ -85,6 +86,7 @@ impl App {
                 run_lock: Mutex::new(()),
             }),
             withdrawal_signers: Arc::default(),
+            upstreams: None,
         })
     }
 
@@ -93,6 +95,11 @@ impl App {
         signers: BTreeMap<String, EvmMerkleSettlement>,
     ) -> Self {
         self.withdrawal_signers = Arc::new(signers);
+        self
+    }
+
+    pub fn with_upstreams(mut self, upstreams: crate::proxy::Upstreams) -> Self {
+        self.upstreams = Some(Arc::new(upstreams));
         self
     }
 }
@@ -109,7 +116,7 @@ pub fn router(app: App) -> Router {
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
         .route_layer(middleware::from_fn(require_control_header))
         .route("/", get(index))
-        .route("/crawl/{publisher}/{page}", get(crawl))
+        .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
         .route("/api/da/context", get(da_context))
         .route("/api/da/{epoch}", get(da_by_epoch))
@@ -169,30 +176,61 @@ async fn index() -> Html<&'static str> {
 async fn crawl(
     State(app): State<App>,
     Path((publisher, page)): Path<(String, String)>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response> {
-    if !valid_slug(&publisher) || !valid_slug(&page) {
+    let upstream = app
+        .upstreams
+        .as_ref()
+        .filter(|upstreams| upstreams.contains(&publisher));
+    let raw_page = uri.path().splitn(4, '/').nth(3).unwrap_or_default();
+    let valid_page = if upstream.is_some() {
+        let escaped = raw_page.to_ascii_lowercase();
+        !escaped.contains("%2f")
+            && page.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && !segment.contains('\\')
+                    && !segment.chars().any(char::is_control)
+            })
+    } else {
+        valid_slug(&page)
+    };
+    if !valid_slug(&publisher) || !valid_page {
         return Err(Error::Invalid("invalid crawl path"));
     }
-    let path = format!("/crawl/{publisher}/{page}");
+    let path = uri
+        .path_and_query()
+        .ok_or(Error::Invalid("missing crawl path"))?
+        .as_str();
     let mut coordinator = app.coordinator.lock().await;
     let publisher_info = coordinator
         .registry()
         .publishers
         .get(&publisher)
         .ok_or(Error::NotFound("publisher"))?;
-    let article = article(&publisher_info.name, &publisher, &page);
+    let article = if upstream.is_some() {
+        String::new()
+    } else {
+        article(&publisher_info.name, &publisher, &page)
+    };
     if headers.get_all(x402::SIGNATURE).iter().count() > 1 {
         return Err(Error::Invalid("multiple payment signature headers"));
     }
     match headers.get(x402::SIGNATURE) {
         None => {
-            let accepted = coordinator.quote(&publisher, &path)?;
+            let accepted = coordinator.quote(&publisher, path)?;
             let challenge = Challenge {
                 x402_version: 2,
                 resource: Resource {
                     url: format!("{}{}", app.origin, path),
-                    mime_type: "text/html".into(),
+                    mime_type: if upstream.is_some() {
+                        "application/octet-stream"
+                    } else {
+                        "text/html"
+                    }
+                    .into(),
                 },
                 accepts: vec![accepted],
             };
@@ -212,12 +250,16 @@ async fn crawl(
                     .to_str()
                     .map_err(|_| Error::Invalid("invalid payment signature header"))?,
             )?;
-            let record = coordinator.accept(&publisher, &path, &article, auth)?;
-            with_header(
-                Html(record.page).into_response(),
-                x402::RESPONSE,
-                &record.payment_response,
-            )
+            let record = coordinator.accept(&publisher, path, &article, auth)?;
+            drop(coordinator);
+            let response = if let Some(upstream) = upstream {
+                upstream
+                    .get(&publisher, &format!("/{raw_page}"), uri.query())
+                    .await
+            } else {
+                Html(record.page).into_response()
+            };
+            with_header(response, x402::RESPONSE, &record.payment_response)
         }
     }
 }
@@ -265,6 +307,16 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
         .ok()
         .map(|amount| amount.to_string());
     let mut state = coordinator.state();
+    if let Some(publishers) = state["publishers"].as_array_mut() {
+        for publisher in publishers {
+            let proxy = publisher["id"].as_str().is_some_and(|id| {
+                app.upstreams
+                    .as_ref()
+                    .is_some_and(|upstreams| upstreams.contains(id))
+            });
+            publisher["deliveryMode"] = json!(if proxy { "proxy" } else { "mock" });
+        }
+    }
     state["escrow_balance_tinybars"] = json!(balance);
     state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
     let halted = state["escrow_halted"] == true;
