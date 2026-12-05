@@ -33,10 +33,12 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "127.0.0.1:3000".into())
         .parse()
         .map_err(|_| Error::Invalid("invalid BAJILLION_BIND"))?;
-    if !bind.ip().is_loopback() {
-        return Err(Error::Invalid(
-            "gateway demo controls require a loopback bind",
-        ));
+    let control_token = env::var("BAJILLION_CONTROL_TOKEN").ok();
+    let public_origin = env::var("BAJILLION_PUBLIC_ORIGIN").ok();
+    if !(bind.ip().is_loopback()
+        || (bind.ip().is_unspecified() && control_token.is_some() && public_origin.is_some()))
+    {
+        return Err(Error::Invalid("public binding requires a wildcard address, BAJILLION_CONTROL_TOKEN and BAJILLION_PUBLIC_ORIGIN"));
     }
 
     let evm = env::var("BAJILLION_ESCROW").ok();
@@ -252,7 +254,15 @@ async fn main() -> Result<()> {
     }
     coordinator.recover().await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    let origin = format!("http://{}", listener.local_addr()?);
+    let mut internal_bind = listener.local_addr()?;
+    if internal_bind.ip().is_unspecified() {
+        internal_bind.set_ip(if internal_bind.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let origin = format!("http://{internal_bind}");
     let upstreams = env::var("BAJILLION_UPSTREAMS")
         .ok()
         .map(|mapping| {
@@ -261,10 +271,16 @@ async fn main() -> Result<()> {
         .transpose()?;
     let mut app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?
         .with_withdrawal_signers(withdrawal_signers);
+    if let Some(origin) = public_origin {
+        app = app.with_public_origin(&origin)?;
+    }
+    if let Some(token) = control_token {
+        app = app.with_control_token(&token)?;
+    }
     if let Some(upstreams) = upstreams {
         app = app.with_upstreams(upstreams);
     }
-    eprintln!("Bajillion gateway listening at {origin}");
+    eprintln!("Bajillion gateway listening at {}", listener.local_addr()?);
     tokio::select! {
         result = axum::serve(listener, router(app.clone())) => result?,
         () = app.watch_forced_exits(std::time::Duration::from_secs(2)) => (),

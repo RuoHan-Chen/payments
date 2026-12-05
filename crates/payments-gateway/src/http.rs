@@ -19,11 +19,13 @@ use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
 use payments_client::{Map, Namespace, SignedRequest};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256 as TokenHash};
 use std::{
     collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     sync::{Mutex, RwLock},
     task::JoinSet,
@@ -34,6 +36,8 @@ pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
     admissions: Arc<RwLock<()>>,
     origin: String,
+    public_origin: Option<String>,
+    control_token: Option<[u8; 32]>,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
     upstreams: Option<Arc<crate::proxy::Upstreams>>,
@@ -84,6 +88,8 @@ impl App {
             coordinator: Arc::new(Mutex::new(coordinator)),
             admissions: Arc::default(),
             origin: origin.trim_end_matches('/').into(),
+            public_origin: None,
+            control_token: None,
             sim: Arc::new(Simulator {
                 keys,
                 namespace: Namespace::new(namespace),
@@ -165,6 +171,37 @@ impl App {
         self.upstreams = Some(Arc::new(upstreams));
         self
     }
+
+    pub fn with_public_origin(mut self, origin: &str) -> Result<Self> {
+        let url =
+            reqwest::Url::parse(origin).map_err(|_| Error::Invalid("invalid public origin"))?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(Error::Invalid("public origin must be a bare HTTPS origin"));
+        }
+        self.public_origin = Some(url.origin().ascii_serialization());
+        Ok(self)
+    }
+
+    pub fn with_control_token(mut self, token: &str) -> Result<Self> {
+        if !(32..=256).contains(&token.len())
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::Invalid(
+                "control token must be 32–256 URL-safe characters",
+            ));
+        }
+        self.control_token = Some(TokenHash::digest(token).into());
+        Ok(self)
+    }
 }
 
 pub fn router(app: App) -> Router {
@@ -177,7 +214,10 @@ pub fn router(app: App) -> Router {
         .route("/api/payers/{agent}/withdraw", post(withdraw))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
-        .route_layer(middleware::from_fn(require_control_header))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            require_control_header,
+        ))
         .route("/", get(index))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
@@ -205,11 +245,23 @@ async fn da_by_hash(State(app): State<App>, Path(hash): Path<String>) -> Result<
     ))
 }
 
-async fn require_control_header(request: Request, next: Next) -> Response {
-    if request.headers().get("x-bajillion-control") != Some(&HeaderValue::from_static("1")) {
+async fn require_control_header(State(app): State<App>, request: Request, next: Next) -> Response {
+    let mut headers = request.headers().get_all("x-bajillion-control").iter();
+    let allowed = headers.next().is_some_and(|value| match app.control_token {
+        Some(expected) => {
+            let candidate: [u8; 32] = TokenHash::digest(value.as_bytes()).into();
+            bool::from(candidate.ct_eq(&expected))
+        }
+        None => value == "1",
+    }) && headers.next().is_none();
+    if !allowed {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"demo controls require X-Bajillion-Control: 1"})),
+            Json(json!({"error":if app.control_token.is_some() {
+                "demo controls require a valid control token"
+            } else {
+                "demo controls require X-Bajillion-Control: 1"
+            }})),
         )
             .into_response();
     }
@@ -287,7 +339,11 @@ async fn crawl(
             let challenge = Challenge {
                 x402_version: 2,
                 resource: Resource {
-                    url: format!("{}{}", app.origin, path),
+                    url: format!(
+                        "{}{}",
+                        app.public_origin.as_deref().unwrap_or(&app.origin),
+                        path
+                    ),
                     mime_type: if upstream.is_some() {
                         "application/octet-stream"
                     } else {
@@ -417,6 +473,7 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
         .ok()
         .map(|amount| amount.to_string());
     let mut state = coordinator.state();
+    state["control_token_required"] = json!(app.control_token.is_some());
     if let Some(publishers) = state["publishers"].as_array_mut() {
         for publisher in publishers {
             let proxy = publisher["id"].as_str().is_some_and(|id| {

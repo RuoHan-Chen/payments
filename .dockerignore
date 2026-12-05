@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates/
+!crates/**
+!scripts/
+!scripts/package.json
+!scripts/package-lock.json
+!scripts/hcs-submit.mjs
+!scripts/railway-start.sh
+**/.env*
+**/data/
+**/target/
+**/node_modules/

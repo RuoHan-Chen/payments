@@ -1490,6 +1490,75 @@ async fn control_posts_require_the_dashboard_header() {
 }
 
 #[tokio::test]
+async fn public_controls_require_token_and_crawls_advertise_https() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), mock);
+    c.recover().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let token = "test-only-control-token-with-32-characters";
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_public_origin("https://gateway.example/")
+    .unwrap()
+    .with_control_token(token)
+    .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+    let client = Client::new();
+    let paid_route = format!("{origin}/api/crawl");
+    let body = json!({"agentId":"agent","publisherId":"city-desk","page":"today"});
+    for denied in ["1", "incorrect"] {
+        let response = client
+            .post(&paid_route)
+            .header("X-Bajillion-Control", denied)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let paid: Value = client
+        .post(&paid_route)
+        .header("X-Bajillion-Control", token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paid["receiptVerified"], true);
+    assert_eq!(
+        paid["paymentRequired"]["resource"]["url"],
+        "https://gateway.example/crawl/city-desk/today"
+    );
+    let close: Value = client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(close["status"], "ROOT_COMMITTED");
+    server.abort();
+}
+
+#[tokio::test]
 async fn restarted_mock_restores_committed_epochs_and_claims() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("journal.jsonl");
