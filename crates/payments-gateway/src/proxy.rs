@@ -41,6 +41,10 @@ impl Upstreams {
         }
         let client = Client::builder()
             .no_proxy()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
@@ -68,7 +72,13 @@ impl Upstreams {
 
     async fn fetch(&self, url: Url) -> std::result::Result<Response, ()> {
         // No crawler headers (including authorization and payment data) cross the trust boundary.
-        let mut upstream = self.client.get(url).send().await.map_err(|_| ())?;
+        let mut upstream = self
+            .client
+            .get(url)
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|_| ())?;
         if upstream
             .content_length()
             .is_some_and(|len| len > MAX_BODY as u64)
@@ -79,6 +89,16 @@ impl Upstreams {
         let content_type = (!connection_names(upstream.headers(), "content-type"))
             .then(|| upstream.headers().get(header::CONTENT_TYPE).cloned())
             .flatten();
+        let content_encodings = if connection_names(upstream.headers(), "content-encoding") {
+            Vec::new()
+        } else {
+            upstream
+                .headers()
+                .get_all(header::CONTENT_ENCODING)
+                .iter()
+                .cloned()
+                .collect()
+        };
         let mut body = Vec::new();
         while let Some(chunk) = upstream.chunk().await.map_err(|_| ())? {
             if chunk.len() > MAX_BODY - body.len() {
@@ -90,6 +110,9 @@ impl Upstreams {
         let headers = response.headers_mut();
         if let Some(content_type) = content_type {
             headers.insert(header::CONTENT_TYPE, content_type);
+        }
+        for content_encoding in content_encodings {
+            headers.append(header::CONTENT_ENCODING, content_encoding);
         }
         headers.insert(
             header::CONTENT_SECURITY_POLICY,

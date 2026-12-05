@@ -481,6 +481,8 @@ async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
 async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
     use axum::{extract::OriginalUri, http::HeaderMap, routing::get, Router};
 
+    const GZIP_BODY: &str =
+        "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mapping = format!("city-desk=http://{}", upstream.local_addr().unwrap());
     let upstream_task = tokio::spawn(async move {
@@ -488,14 +490,18 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
             assert!(!headers.contains_key(x402::SIGNATURE));
             assert!(!headers.contains_key("cookie"));
             assert!(!headers.contains_key("authorization"));
-            (
-                StatusCode::CREATED,
-                [
-                    ("content-type", "text/plain"),
-                    ("set-cookie", "unexpected=1"),
-                ],
-                uri.to_string(),
-            )
+            assert_eq!(headers["accept-encoding"], "identity");
+            let mut response_headers = vec![
+                ("content-type", "text/plain"),
+                ("set-cookie", "unexpected=1"),
+            ];
+            let body = if uri == "/news/today?edition=one" {
+                response_headers.push(("content-encoding", "gzip"));
+                hex::decode(GZIP_BODY).unwrap()
+            } else {
+                uri.to_string().into_bytes()
+            };
+            (StatusCode::CREATED, response_headers, body)
         };
         axum::serve(upstream, Router::new().route("/{*page}", get(handler)))
             .await
@@ -520,7 +526,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
     .unwrap()
     .with_upstreams(mapping);
     let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
-    let client = Client::new();
+    let client = Client::builder().no_gzip().build().unwrap();
     let url = format!("{origin}/crawl/city-desk/news/today?edition=one");
     let challenge = client.get(&url).send().await.unwrap();
     assert_eq!(challenge.status(), StatusCode::PAYMENT_REQUIRED);
@@ -542,11 +548,12 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(response.headers()["content-type"], "text/plain");
+    assert_eq!(response.headers()["content-encoding"], "gzip");
     assert!(!response.headers().contains_key("set-cookie"));
     let receipt: PaymentResponse =
         x402::decode(response.headers()[x402::RESPONSE].to_str().unwrap()).unwrap();
     assert!(receipt.success);
-    assert_eq!(response.text().await.unwrap(), "/news/today?edition=one");
+    assert_eq!(hex::encode(response.bytes().await.unwrap()), GZIP_BODY);
     let state: Value = client
         .get(format!("{origin}/api/state"))
         .send()
