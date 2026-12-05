@@ -61,6 +61,11 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
     <div class="section-top"><h2 id="matrix-heading">Live Crawl Matrix</h2><small>Tinybars and request count per cumulative entry</small></div>
     <div class="scroll" id="matrix"></div>
   </section>
+  <section class="panel" aria-labelledby="payer-heading">
+    <h2 id="payer-heading">Payer Escrow &amp; Withdrawals</h2>
+    <p id="payer-note"></p>
+    <div class="scroll" id="payer-balances"></div>
+  </section>
   <section class="panel claims" aria-labelledby="settlement-heading">
     <div class="section-top"><h2 id="settlement-heading">Epoch Settlement &amp; Publisher Claims</h2><small>Publisher totals → Merkle proofs → pull claims</small></div>
     <div id="history" class="muted">No committed epochs yet.</div>
@@ -81,6 +86,21 @@ function options(id, entries){const select=$(id), prev=select.value;if(select.op
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
 function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.append(el('strong',fmt(c.amountTinybars)+' tb'),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
+function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
+$('payer-note').textContent=s.escrow_halted?'Escrow halted: immediate forced exits and existing claims are available.':s.withdrawal_demo_enabled?'Demo controls use locally configured payer keys. Forced exits are subject to the on-chain delay.':'Withdrawal buttons require configured demo payer keys.';
+for(const a of s.agents){const row=b.insertRow(), payer=row.insertCell(), e=a.payerEscrow;
+payer.append(el('strong',a.name),el('small',a.payerAddress,'mono'));
+for(const amount of [e?.balance,e?.softAmount])row.insertCell().textContent=amount==null?'—':fmt(amount)+' tb';
+row.insertCell().textContent=!e?'—':e.forcedAt?new Date(e.forcedAt*1000).toLocaleString():'None';
+row.insertCell().textContent=e?fmt(e.claimable)+' tb':'—';
+const actions=row.insertCell();
+if(s.withdrawal_demo_enabled&&e){const submit=(action,extra={})=>run('/api/payers/'+encodeURIComponent(a.id)+'/withdraw',{action,...extra},r=>'Withdrawal transaction · '+r.txHash);
+actions.append(button('Request Soft',()=>{const amount=Number(prompt('Amount in tinybars'));if(Number.isSafeInteger(amount)&&amount>0)submit('soft',{amount})},s.escrow_halted||!e.balance||!!e.softAmount||!!e.forcedAt),
+button('Claim Withdrawal',()=>submit('claim'),!e.claimable),
+button('Request Forced',()=>submit('request_forced'),s.escrow_halted||!e.balance||!!e.forcedAt),
+button('Execute Forced',()=>submit('execute_forced'),!e.balance||(!s.escrow_halted&&!e.forcedAt)));
+}}
+$('payer-balances').replaceChildren(t)}
 function renderHistory(s){const dst=$('history'), epochs=[...s.history].reverse();if(!epochs.length)return;
 const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));
 const names=new Map(s.publishers.map(p=>[p.id,p.name]));dst.replaceChildren();
@@ -107,7 +127,7 @@ const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCr
 $('avoided').textContent=txs?fmt(crawls-txs):'0';
 $('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+(crawls/txs).toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
 $('pairs').textContent=fmt(s.stats.activePairs);$('accrued').textContent='This epoch: '+units(s.stats.epochAccruedTinybars);
-options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderHistory(s);renderRecent(s.recent_crawls)}
+options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderPayers(s);renderHistory(s);renderRecent(s.recent_crawls)}
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error)}
 async function json(url, options){const r=await fetch(url,options), data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data}
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await json('/api/state',{cache:'no-store'}), snapshot=JSON.stringify(s);if(snapshot!==lastSnapshot){render(s);lastSnapshot=snapshot}}finally{refreshing=false}}

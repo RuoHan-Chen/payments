@@ -1,7 +1,7 @@
 use crate::{
     display_hex,
     merkle::keccak,
-    settlement::{address_word, wide, word, NetworkInfo},
+    settlement::{address_word, delta_hash, wide, word, NetworkInfo},
     Address, Error, Hash, Manifest, Result,
 };
 use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
@@ -93,6 +93,20 @@ impl ValidatorCommittee {
 }
 
 fn close_digest(network: &NetworkInfo, manifest: &Manifest) -> Hash {
+    digest_with_deltas(
+        network,
+        manifest,
+        delta_hash(&manifest.payer_debits),
+        delta_hash(&manifest.withdrawals),
+    )
+}
+
+fn digest_with_deltas(
+    network: &NetworkInfo,
+    manifest: &Manifest,
+    debits: Hash,
+    withdrawals: Hash,
+) -> Hash {
     let words = [
         word(network.chain_id),
         address_word(network.escrow),
@@ -100,6 +114,8 @@ fn close_digest(network: &NetworkInfo, manifest: &Manifest) -> Hash {
         manifest.claim_root,
         manifest.matrix_root,
         wide(manifest.total_payout),
+        debits,
+        withdrawals,
     ];
     let payload = keccak(&words.concat());
     keccak(&[b"\x19Ethereum Signed Message:\n32".as_slice(), &payload].concat())
@@ -145,12 +161,14 @@ mod tests {
             matrix_root: word(3),
             total_payout: 400,
             payouts: vec![],
+            payer_debits: vec![],
+            withdrawals: vec![],
             active_pairs: 0,
         };
-        let digest = close_digest(&network, &manifest);
+        let digest = digest_with_deltas(&network, &manifest, word(5), word(6));
         assert_eq!(
             hex::encode(digest),
-            "e6a6206bdc482ab48e258948a8c032f51d8d6b8237d1bfbac21415183da77979"
+            "6175f93433989a23ff939e2b8b60f55e8d69061eaef63c0bf1f4daead3381847"
         );
         let signatures =
             [1, 2].map(|key| sign(digest, &SecretKey::from_slice(&word(key)).unwrap()));
@@ -162,13 +180,13 @@ mod tests {
                 "0000000000000000000000000000000000000000000000000000000000000040",
                 "00000000000000000000000000000000000000000000000000000000000000c0",
                 "0000000000000000000000000000000000000000000000000000000000000041",
-                "fa70b4b19afd2743626d1c5e057f3845557cd0ac6f21b547241cccc53e7f39614",
-                "07bb98e426049a999eff025ad72277886b8fbc246aca21efee8bb6ce2ddf77a",
-                "1b00000000000000000000000000000000000000000000000000000000000000",
+                "9a2988a20347f65164af207ee655603c8ae24a93a240e6a60acf341f0a05066854",
+                "d240078b6fe76794852775e39794b5aa04fd849abe8fef4278ceb632646b6c",
+                "1c00000000000000000000000000000000000000000000000000000000000000",
                 "0000000000000000000000000000000000000000000000000000000000000041",
-                "4170e083360c9cd9bfee8081aa983f04e0c392400e2db91ef3c49cdf2d4aa7e95",
-                "eb4103f1b1e0dbcf55514239bb274334e0466b5650d833ddc8f6c743b05955",
-                "11b00000000000000000000000000000000000000000000000000000000000000",
+                "dd3b04384dc1e7ac36cdb5cdf6f92888c8a3cefbfbd96403d49d82385be78eee",
+                "097bfa5e4f5a23703e00f4da0c0bcd11b7c39981eb25d7b3db49ac2c02ed17b4",
+                "1b00000000000000000000000000000000000000000000000000000000000000",
             )
         );
     }

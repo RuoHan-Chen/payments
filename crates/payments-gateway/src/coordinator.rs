@@ -6,7 +6,7 @@ use crate::{
     journal::{Accepted, Config, Event, Journal, Quote},
     merkle,
     registry::{key, key_bytes, Registry},
-    settlement::{AuditSink, Claims, CloseHistory, PublishedClose, SettlementAdapter},
+    settlement::{AuditSink, Claims, CloseHistory, PayerEscrow, PublishedClose, SettlementAdapter},
     x402::{self, Authorization, PaymentResponse, QuoteDetails, ReceiptDetails, Requirements},
     Address, Error, Hash, Manifest, Payout, Result,
 };
@@ -62,6 +62,7 @@ pub struct Coordinator {
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
+    payer_escrow: BTreeMap<Address, PayerEscrow>,
     escrow_halted: bool,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
@@ -123,6 +124,7 @@ impl Coordinator {
             namespace: Namespace::new(namespace),
             settlement,
             cached_unallocated_escrow: None,
+            payer_escrow: BTreeMap::new(),
             escrow_halted: false,
             open_epoch_accrued: 0,
             audit,
@@ -313,6 +315,28 @@ impl Coordinator {
             .checked_add(u128::from(amount))
             .filter(|&total| total <= u128::from(cap))
             .ok_or(Error::Conflict("insufficient unallocated escrow"))?;
+        let payer = self
+            .registry()
+            .agents
+            .get(&payload.agent_id)
+            .ok_or(Error::NotFound("agent"))?
+            .payer_address;
+        let funding = self.payer_escrow.get(&payer).ok_or(Error::Conflict(
+            "payer escrow unavailable; refresh and retry",
+        ))?;
+        if funding.forced_at != 0 {
+            return Err(Error::Conflict("payer has a forced withdrawal pending"));
+        }
+        let payer_open_spend = checked_total(
+            self.matrix
+                .iter()
+                .filter(|((agent, _), _)| agent == &payload.agent_id)
+                .map(|(_, (_, amount))| *amount),
+        )?;
+        let available = funding.balance.saturating_sub(funding.soft_amount);
+        if payer_open_spend + u128::from(amount) > u128::from(available) {
+            return Err(Error::Conflict("insufficient payer escrow"));
+        }
         let approved = self.approve(&payload.agent_id, publisher, amount, &payload.request_b64)?;
         let receipt = Receipt::issue::<Sha256>(
             &approved.state,
@@ -465,7 +489,11 @@ impl Coordinator {
         .close)
     }
 
-    fn validate_close(&self, signed: &SignedClose) -> Result<(Manifest, CloseCheckpoint)> {
+    fn validate_close(
+        &self,
+        signed: &SignedClose,
+        withdrawals: &[(Address, u64)],
+    ) -> Result<(Manifest, CloseCheckpoint)> {
         let next = check_close(
             signed,
             &self.namespace,
@@ -485,12 +513,19 @@ impl Coordinator {
             .map(|(id, p)| (p.public_key, (id, p.payout)))
             .collect();
         let mut totals = BTreeMap::<Address, u64>::new();
+        let mut debits = BTreeMap::<Address, u64>::new();
         let mut pairs = BTreeMap::new();
         for row in signed.rows() {
             let agent = agents
                 .get(&key_bytes(&row.account))
                 .ok_or(Error::Conflict("unknown close payer"))?;
             for (key, amount) in row.payments.iter() {
+                let debit = debits
+                    .entry(registry.agents[*agent].payer_address)
+                    .or_default();
+                *debit = debit
+                    .checked_add(amount)
+                    .ok_or(Error::Conflict("payer debit overflow"))?;
                 let (publisher, addr) = publishers
                     .get(&key_bytes(key))
                     .ok_or(Error::Conflict("unknown close payee"))?;
@@ -548,6 +583,8 @@ impl Coordinator {
                 total_payout,
                 active_pairs: pairs.len(),
                 payouts,
+                payer_debits: debits.into_iter().collect(),
+                withdrawals: withdrawals.to_vec(),
             },
             next,
         ))
@@ -574,7 +611,19 @@ impl Coordinator {
             self.freeze()?;
         }
         if matches!(self.phase, Phase::Frozen) {
-            let (manifest, next) = self.validate_close(&self.signed_close()?)?;
+            let payer_escrow = self.read_payer_escrow(0).await?;
+            let (mut manifest, next) = self.validate_close(&self.signed_close()?, &[])?;
+            let debits: BTreeMap<_, _> = manifest.payer_debits.iter().copied().collect();
+            manifest.withdrawals = payer_escrow
+                .iter()
+                .filter_map(|(&payer, funding)| {
+                    let remaining = funding
+                        .balance
+                        .saturating_sub(*debits.get(&payer).unwrap_or(&0));
+                    let amount = remaining.min(funding.soft_amount);
+                    (amount != 0 && funding.forced_at == 0).then_some((payer, amount))
+                })
+                .collect();
             self.journal.append(&Event::Validated {
                 manifest: manifest.clone(),
             })?;
@@ -640,7 +689,8 @@ impl Coordinator {
             let signed = self.signed_close()?;
             let attestation =
                 committee.attest_close(self.settlement.network_info(), manifest, || {
-                    self.validate_close(&signed).map(|(manifest, _)| manifest)
+                    self.validate_close(&signed, &manifest.withdrawals)
+                        .map(|(manifest, _)| manifest)
                 })?;
             self.journal.append(&Event::CommitteeAttested {
                 epoch: self.epoch,
@@ -736,6 +786,7 @@ impl Coordinator {
         self.epoch = epoch;
         self.open_epoch_accrued = 0;
         self.cached_unallocated_escrow = None;
+        self.payer_escrow.clear();
         self.audit_attempt = None;
         self.phase = Phase::Open;
         self.senders.clear();
@@ -782,7 +833,8 @@ impl Coordinator {
                 self.phase = Phase::Frozen
             }
             Event::Validated { manifest } if matches!(self.phase, Phase::Frozen) => {
-                let (rebuilt, next) = self.validate_close(&self.signed_close()?)?;
+                let (rebuilt, next) =
+                    self.validate_close(&self.signed_close()?, &manifest.withdrawals)?;
                 if manifest != rebuilt {
                     return Err(Error::Conflict(
                         "journaled manifest differs from recovered close",
@@ -952,18 +1004,44 @@ impl Coordinator {
         let balance = match self.settlement.escrow_halted().await {
             Ok(halted) => {
                 self.escrow_halted |= halted;
-                self.settlement.escrow_balance().await
+                self.read_escrow_snapshot().await
             }
             Err(error) => Err(error),
         };
         self.cached_unallocated_escrow = balance.as_ref().ok().copied();
+        if balance.is_err() {
+            self.payer_escrow.clear();
+        }
         balance
+    }
+
+    async fn read_escrow_snapshot(&mut self) -> Result<u64> {
+        let balance = self.settlement.escrow_balance().await?;
+        self.payer_escrow = self.read_payer_escrow(balance).await?;
+        Ok(balance)
+    }
+
+    async fn read_payer_escrow(&self, mock_balance: u64) -> Result<BTreeMap<Address, PayerEscrow>> {
+        let mut payers = BTreeMap::new();
+        for agent in self.registry().agents.values() {
+            let payer = agent.payer_address;
+            let funding = self.settlement.payer_escrow(payer).await?;
+            payers.insert(
+                payer,
+                funding.unwrap_or(PayerEscrow {
+                    balance: mock_balance,
+                    ..PayerEscrow::default()
+                }),
+            );
+        }
+        Ok(payers)
     }
 
     pub fn state(&self) -> Value {
         let network = self.settlement.network_info();
         let agents: Vec<_> = self.registry().agents.iter().map(|(id, a)| json!({
             "id":id, "name":a.name, "budgetTinybars":a.budget_tinybars.to_string(),
+            "payerAddress":display_hex(&a.payer_address), "payerEscrow":self.payer_escrow.get(&a.payer_address),
             "remainingTinybars":(a.budget_tinybars - self.spent.get(id).copied().unwrap_or_default()).to_string(),
         })).collect();
         let publishers: Vec<_> = self.registry().publishers.iter().map(|(id, p)| {

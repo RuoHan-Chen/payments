@@ -11,6 +11,7 @@ interface Vm {
     function prank(address sender) external;
     function prank(address sender, address origin) external;
     function setNonce(address account, uint64 nonce) external;
+    function warp(uint256 timestamp) external;
 }
 
 contract BajillionEscrowTest {
@@ -35,7 +36,7 @@ contract BajillionEscrowTest {
         OperatorVerifier verifier = new OperatorVerifier(OPERATOR);
         vm.setNonce(OWNER, 1);
         vm.prank(OWNER);
-        escrow = new BajillionEscrow(address(verifier));
+        escrow = new BajillionEscrow(address(verifier), 60);
         vm.deal(address(this), TOTAL);
     }
 
@@ -64,7 +65,7 @@ contract BajillionEscrowTest {
         escrow.haltWithChallenge(1, proofHash, "");
         require(escrow.halted() && escrow.haltProofHash() == proofHash);
         vm.expectRevert(BajillionEscrow.Halted.selector);
-        escrow.closeEpoch(2, _leaf(BOB, SECOND), MATRIX, SECOND, "");
+        escrow.closeEpoch(2, _leaf(BOB, SECOND), MATRIX, SECOND, _debit(SECOND), "");
         address payable[] memory publishers = new address payable[](1);
         publishers[0] = ALICE;
         uint256[] memory amounts = new uint256[](1);
@@ -161,7 +162,7 @@ contract BajillionEscrowTest {
         _close(_leaf(ALICE, AMOUNT), TOTAL);
         vm.expectRevert(BajillionEscrow.InsufficientEscrow.selector);
         vm.prank(OPERATOR);
-        escrow.closeEpoch(2, _leaf(ALICE, AMOUNT), MATRIX, 1, "");
+        escrow.closeEpoch(2, _leaf(ALICE, AMOUNT), MATRIX, 1, _debit(1), "");
     }
 
     function testNonMonotonicEpochReverts() public {
@@ -169,11 +170,11 @@ contract BajillionEscrowTest {
         bytes32 root = _leaf(ALICE, AMOUNT);
         vm.expectRevert(BajillionEscrow.InvalidEpoch.selector);
         vm.prank(OPERATOR);
-        escrow.closeEpoch(2, root, MATRIX, AMOUNT, "");
+        escrow.closeEpoch(2, root, MATRIX, AMOUNT, _debit(AMOUNT), "");
         _close(root, AMOUNT);
         vm.expectRevert(BajillionEscrow.InvalidEpoch.selector);
         vm.prank(OPERATOR);
-        escrow.closeEpoch(1, root, MATRIX, AMOUNT, "");
+        escrow.closeEpoch(1, root, MATRIX, AMOUNT, _debit(AMOUNT), "");
     }
 
     function testUnauthorizedCallerRevertsEvenWithOperatorOrigin() public {
@@ -181,7 +182,7 @@ contract BajillionEscrowTest {
         bytes32 root = _leaf(ALICE, AMOUNT);
         vm.expectRevert(BajillionEscrow.InvalidClose.selector);
         vm.prank(ALICE, OPERATOR);
-        escrow.closeEpoch(1, root, MATRIX, AMOUNT, "");
+        escrow.closeEpoch(1, root, MATRIX, AMOUNT, _debit(AMOUNT), "");
     }
 
     function testVerifierSwap() public {
@@ -196,16 +197,87 @@ contract BajillionEscrowTest {
         require(address(escrow.verifier()) == address(next));
         vm.expectRevert(BajillionEscrow.InvalidClose.selector);
         vm.prank(OPERATOR);
-        escrow.closeEpoch(1, root, MATRIX, AMOUNT, "");
+        escrow.closeEpoch(1, root, MATRIX, AMOUNT, _debit(AMOUNT), "");
         vm.prank(ALICE);
-        escrow.closeEpoch(1, root, MATRIX, AMOUNT, "");
+        escrow.closeEpoch(1, root, MATRIX, AMOUNT, _debit(AMOUNT), "");
         require(escrow.lastEpoch() == 1);
     }
 
     function _close(bytes32 root, uint256 amount) private {
         vm.prank(OPERATOR);
-        escrow.closeEpoch(1, root, MATRIX, amount, "");
+        escrow.closeEpoch(1, root, MATRIX, amount, _debit(amount), "");
     }
+
+    function _debit(uint256 amount) private view returns (BajillionEscrow.CloseDeltas memory deltas) {
+        deltas.payers = new address[](1);
+        deltas.payers[0] = address(this);
+        deltas.debits = new uint256[](1);
+        deltas.debits[0] = amount;
+        deltas.withdrawPayers = new address[](0);
+        deltas.withdrawAmounts = new uint256[](0);
+    }
+
+    function testSegregatedDepositsCannotSubsidizeAnotherPayer() public {
+        escrow.deposit{value: 1}();
+        escrow.depositFor{value: TOTAL - 1}(BOB);
+        require(escrow.payerEscrow(address(this)) == 1 && escrow.payerEscrow(BOB) == TOTAL - 1);
+        vm.expectRevert(BajillionEscrow.InsufficientEscrow.selector);
+        _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        require(escrow.totalPayerEscrow() == TOTAL);
+    }
+
+    function testDuplicatePayerRevertsAtomically() public {
+        escrow.deposit{value: TOTAL}();
+        BajillionEscrow.CloseDeltas memory deltas = _debit(AMOUNT);
+        deltas.payers = new address[](2);
+        deltas.payers[0] = address(this);
+        deltas.payers[1] = address(this);
+        deltas.debits = new uint256[](2);
+        deltas.debits[0] = 1;
+        deltas.debits[1] = AMOUNT - 1;
+        vm.expectRevert(BajillionEscrow.DuplicatePayer.selector);
+        vm.prank(OPERATOR);
+        escrow.closeEpoch(1, _leaf(ALICE, AMOUNT), MATRIX, AMOUNT, deltas, "");
+        require(escrow.payerEscrow(address(this)) == TOTAL);
+    }
+
+    function testSoftWithdrawalCanBeClaimedAfterHaltAndForcedExit() public {
+        escrow.deposit{value: TOTAL / 2}();
+        escrow.requestSoftWithdraw(SECOND);
+        BajillionEscrow.CloseDeltas memory deltas = _debit(AMOUNT);
+        deltas.withdrawPayers = deltas.payers;
+        deltas.withdrawAmounts = new uint256[](1);
+        deltas.withdrawAmounts[0] = SECOND;
+        vm.prank(OPERATOR);
+        escrow.closeEpoch(1, _leaf(ALICE, AMOUNT), MATRIX, AMOUNT, deltas, "");
+        require(escrow.claimableWithdrawals(address(this)) == SECOND);
+        vm.prank(OWNER);
+        escrow.haltWithChallenge(1, keccak256("omission"), "");
+        escrow.executeForcedWithdraw();
+        require(escrow.totalPayerEscrow() == 0 && escrow.payerEscrow(address(this)) == 0);
+        escrow.claimWithdrawal();
+        uint256 before = ALICE.balance;
+        escrow.claim(1, ALICE, AMOUNT, new bytes32[](0));
+        require(ALICE.balance == before + AMOUNT && address(escrow).balance == 0);
+    }
+
+    function testForcedWithdrawalAfterDeadline() public {
+        escrow.deposit{value: TOTAL / 2}();
+        escrow.requestSoftWithdraw(1);
+        escrow.requestForcedWithdraw();
+        vm.warp(block.timestamp + 59);
+        vm.expectRevert(BajillionEscrow.InvalidWithdrawal.selector);
+        escrow.executeForcedWithdraw();
+        vm.warp(block.timestamp + 1);
+        vm.expectRevert(BajillionEscrow.ForcedExitReady.selector);
+        _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        escrow.executeForcedWithdraw();
+        (uint256 soft,,) = escrow.softWithdrawals(address(this));
+        require(soft == 0 && escrow.forcedWithdrawRequestedAt(address(this)) == 0);
+        require(escrow.totalPayerEscrow() == 0 && address(escrow).balance == 0);
+    }
+
+    receive() external payable {}
 
     function _leaf(address publisher, uint256 amount) private view returns (bytes32) {
         return

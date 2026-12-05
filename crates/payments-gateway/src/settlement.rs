@@ -63,6 +63,15 @@ pub struct PublishedClose {
 pub(crate) type CloseHistory = BTreeMap<u64, (Manifest, String)>;
 pub(crate) type Claims = BTreeMap<(u64, Address), String>;
 
+#[derive(Clone, Copy, Default, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayerEscrow {
+    pub balance: u64,
+    pub soft_amount: u64,
+    pub forced_at: u64,
+    pub claimable: u64,
+}
+
 #[async_trait]
 pub trait SettlementAdapter: Send + Sync {
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String>;
@@ -73,6 +82,9 @@ pub trait SettlementAdapter: Send + Sync {
     async fn escrow_balance(&self) -> Result<u64>;
     async fn escrow_halted(&self) -> Result<bool> {
         Ok(false)
+    }
+    async fn payer_escrow(&self, _: Address) -> Result<Option<PayerEscrow>> {
+        Ok(None)
     }
     fn network_info(&self) -> &NetworkInfo;
     fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
@@ -263,6 +275,35 @@ impl EvmMerkleSettlement {
             .await
     }
 
+    pub async fn deposit_for(&self, payer: Address, tinybars: u64) -> Result<String> {
+        self.send(
+            calldata("depositFor(address)", &[address_word(payer)]),
+            self.info.rpc_value(tinybars),
+        )
+        .await
+    }
+
+    pub fn sender(&self) -> Address {
+        self.sender
+    }
+
+    pub async fn request_soft_withdraw(&self, amount: u64) -> Result<String> {
+        self.send(calldata("requestSoftWithdraw(uint256)", &[word(amount)]), 0)
+            .await
+    }
+
+    pub async fn claim_withdrawal(&self) -> Result<String> {
+        self.send(calldata("claimWithdrawal()", &[]), 0).await
+    }
+
+    pub async fn request_forced_withdraw(&self) -> Result<String> {
+        self.send(calldata("requestForcedWithdraw()", &[]), 0).await
+    }
+
+    pub async fn execute_forced_withdraw(&self) -> Result<String> {
+        self.send(calldata("executeForcedWithdraw()", &[]), 0).await
+    }
+
     pub async fn account_balance(&self, account: Address) -> Result<u64> {
         self.info.tinybars(
             self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
@@ -417,17 +458,27 @@ impl EvmMerkleSettlement {
 #[async_trait]
 impl SettlementAdapter for EvmMerkleSettlement {
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        let (debits_addresses, debits_values) = delta_arrays(&manifest.payer_debits);
+        let (withdraw_addresses, withdraw_values) = delta_arrays(&manifest.withdrawals);
+        let deltas = encode_dynamic_tuple(&[
+            debits_addresses,
+            debits_values,
+            withdraw_addresses,
+            withdraw_values,
+        ]);
         let mut data = calldata(
-            "closeEpoch(uint64,bytes32,bytes32,uint256,bytes)",
+            "closeEpoch(uint64,bytes32,bytes32,uint256,(address[],uint256[],address[],uint256[]),bytes)",
             &[
                 word(manifest.epoch),
                 manifest.claim_root,
                 manifest.matrix_root,
                 wide(manifest.total_payout),
-                word(160),
-                word(verifier_proof.len() as u64),
+                word(192),
+                word(192 + deltas.len() as u64),
             ],
         );
+        data.extend(deltas);
+        data.extend(word(verifier_proof.len() as u64));
         data.extend(verifier_proof);
         data.resize(data.len() + (32 - verifier_proof.len() % 32) % 32, 0);
         self.send(data, 0).await
@@ -547,9 +598,59 @@ impl SettlementAdapter for EvmMerkleSettlement {
         }
     }
 
+    async fn payer_escrow(&self, payer: Address) -> Result<Option<PayerEscrow>> {
+        let args = [address_word(payer)];
+        let (balance, soft, forced, claimable) = tokio::try_join!(
+            self.call(calldata("payerEscrow(address)", &args)),
+            self.call(calldata("softWithdrawals(address)", &args)),
+            self.call(calldata("forcedWithdrawRequestedAt(address)", &args)),
+            self.call(calldata("claimableWithdrawals(address)", &args)),
+        )?;
+        let soft = parse_hex::<96>(soft.as_str().unwrap_or_default())?;
+        let amount = |value| {
+            u64::try_from(quantity(value)?)
+                .map_err(|_| Error::Invalid("payer escrow quantity exceeds u64"))
+        };
+        Ok(Some(PayerEscrow {
+            balance: amount(&balance)?,
+            soft_amount: amount(&json!(display_hex(&soft[..32])))?,
+            forced_at: amount(&forced)?,
+            claimable: amount(&claimable)?,
+        }))
+    }
+
     fn network_info(&self) -> &NetworkInfo {
         &self.info
     }
+}
+
+fn delta_arrays(deltas: &[(Address, u64)]) -> (Vec<u8>, Vec<u8>) {
+    let count = word(deltas.len() as u64);
+    let mut addresses = count.to_vec();
+    let mut amounts = count.to_vec();
+    for &(payer, amount) in deltas {
+        addresses.extend(address_word(payer));
+        amounts.extend(word(amount));
+    }
+    (addresses, amounts)
+}
+
+fn encode_dynamic_tuple(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut offset = (32 * parts.len()) as u64;
+    let mut encoded = Vec::new();
+    for part in parts {
+        encoded.extend(word(offset));
+        offset += part.len() as u64;
+    }
+    for part in parts {
+        encoded.extend(part);
+    }
+    encoded
+}
+
+pub(crate) fn delta_hash(deltas: &[(Address, u64)]) -> Hash {
+    let (addresses, amounts) = delta_arrays(deltas);
+    keccak(&encode_dynamic_tuple(&[addresses, amounts]))
 }
 
 fn transaction_hash(event: &Value) -> Result<String> {

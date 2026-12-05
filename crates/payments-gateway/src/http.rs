@@ -2,6 +2,7 @@ use crate::{
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
     registry::key,
+    settlement::EvmMerkleSettlement,
     x402::{self, Authorization, Challenge, Payload, PaymentResponse, Resource},
     Error, Result,
 };
@@ -30,6 +31,7 @@ pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
     origin: String,
     sim: Arc<Simulator>,
+    withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
 }
 
 struct Simulator {
@@ -82,7 +84,16 @@ impl App {
                 http: client,
                 run_lock: Mutex::new(()),
             }),
+            withdrawal_signers: Arc::default(),
         })
+    }
+
+    pub fn with_withdrawal_signers(
+        mut self,
+        signers: BTreeMap<String, EvmMerkleSettlement>,
+    ) -> Self {
+        self.withdrawal_signers = Arc::new(signers);
+        self
     }
 }
 
@@ -92,6 +103,7 @@ pub fn router(app: App) -> Router {
         .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
         .route("/api/challenge/simulate", post(simulate_challenge))
+        .route("/api/payers/{agent}/withdraw", post(withdraw))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
         .route_layer(middleware::from_fn(require_control_header))
@@ -233,7 +245,37 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
         .map(|amount| amount.to_string());
     let mut state = coordinator.state();
     state["escrow_balance_tinybars"] = json!(balance);
+    state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
     Json(state)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Withdrawal {
+    Soft { amount: u64 },
+    Claim,
+    RequestForced,
+    ExecuteForced,
+}
+
+async fn withdraw(
+    State(app): State<App>,
+    Path(agent): Path<String>,
+    Json(request): Json<Withdrawal>,
+) -> Result<impl IntoResponse> {
+    let signer = app
+        .withdrawal_signers
+        .get(&agent)
+        .ok_or(Error::NotFound("withdrawal demo signer"))?;
+    let mut coordinator = app.coordinator.lock().await;
+    let hash = match request {
+        Withdrawal::Soft { amount } => signer.request_soft_withdraw(amount).await?,
+        Withdrawal::Claim => signer.claim_withdrawal().await?,
+        Withdrawal::RequestForced => signer.request_forced_withdraw().await?,
+        Withdrawal::ExecuteForced => signer.execute_forced_withdraw().await?,
+    };
+    let _ = coordinator.refresh_escrow_balance().await;
+    Ok(Json(json!({"txHash":hash})))
 }
 
 async fn simulate_challenge(State(app): State<App>) -> Result<impl IntoResponse> {
