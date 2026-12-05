@@ -2,6 +2,7 @@ use crate::{
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
     registry::key,
+    settlement::EvmMerkleSettlement,
     x402::{self, Authorization, Challenge, Payload, PaymentResponse, Resource},
     Error, Result,
 };
@@ -30,6 +31,7 @@ pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
     origin: String,
     sim: Arc<Simulator>,
+    withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
 }
 
 struct Simulator {
@@ -82,7 +84,16 @@ impl App {
                 http: client,
                 run_lock: Mutex::new(()),
             }),
+            withdrawal_signers: Arc::default(),
         })
+    }
+
+    pub fn with_withdrawal_signers(
+        mut self,
+        signers: BTreeMap<String, EvmMerkleSettlement>,
+    ) -> Self {
+        self.withdrawal_signers = Arc::new(signers);
+        self
     }
 }
 
@@ -92,6 +103,7 @@ pub fn router(app: App) -> Router {
         .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
         .route("/api/challenge/simulate", post(simulate_challenge))
+        .route("/api/payers/{agent}/withdraw", post(withdraw))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
         .route_layer(middleware::from_fn(require_control_header))
@@ -233,7 +245,59 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
         .map(|amount| amount.to_string());
     let mut state = coordinator.state();
     state["escrow_balance_tinybars"] = json!(balance);
+    state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
+    let halted = state["escrow_halted"] == true;
+    if !halted
+        && state["agents"].as_array().is_some_and(|agents| {
+            agents.iter().any(|a| {
+                a["payerEscrow"]["forcedAt"]
+                    .as_u64()
+                    .is_some_and(|at| at != 0)
+            })
+        })
+    {
+        if let Some(signer) = app.withdrawal_signers.values().next() {
+            if let Ok((chain_now, delay)) = signer.forced_exit_timing().await {
+                state["forced_exit_chain_now"] = json!(chain_now);
+                state["forced_exit_delay"] = json!(delay);
+                state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
+            }
+        }
+    }
     Json(state)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Withdrawal {
+    Soft { amount: u64 },
+    Claim,
+    RequestForced,
+    ExecuteForced,
+}
+
+async fn withdraw(
+    State(app): State<App>,
+    Path(agent): Path<String>,
+    Json(request): Json<Withdrawal>,
+) -> Result<impl IntoResponse> {
+    let signer = app
+        .withdrawal_signers
+        .get(&agent)
+        .ok_or(Error::NotFound("withdrawal demo signer"))?;
+    let mut coordinator = app.coordinator.lock().await;
+    let hash = match request {
+        Withdrawal::Soft { amount } => {
+            signer
+                .request_soft_withdraw(coordinator.soft_withdraw_amount(&agent, amount).await?)
+                .await?
+        }
+        Withdrawal::Claim => signer.claim_withdrawal().await?,
+        Withdrawal::RequestForced => signer.request_forced_withdraw().await?,
+        Withdrawal::ExecuteForced => signer.execute_forced_withdraw().await?,
+    };
+    let _ = coordinator.refresh_escrow_balance().await;
+    Ok(Json(json!({"txHash":hash})))
 }
 
 async fn simulate_challenge(State(app): State<App>) -> Result<impl IntoResponse> {
@@ -332,37 +396,61 @@ async fn simulate(
         .run_lock
         .try_lock()
         .map_err(|_| Error::Conflict("simulation already running"))?;
-    let publishers: Vec<_> = app
-        .coordinator
-        .lock()
-        .await
-        .registry()
-        .publishers
-        .keys()
-        .cloned()
-        .collect();
-    if app.sim.keys.is_empty() || publishers.is_empty() {
-        return Err(Error::Conflict(
-            "no simulator agents or publishers configured",
-        ));
-    }
+    let plans = {
+        let coordinator = app.coordinator.lock().await;
+        let publishers: Vec<_> = coordinator.registry().publishers.iter().collect();
+        let mut remaining = coordinator.swarm_capacity();
+        let mut plans: Vec<_> = app
+            .sim
+            .keys
+            .iter()
+            .filter_map(|(agent, key)| {
+                let cap = coordinator.swarm_payer_capacity(agent);
+                publishers
+                    .iter()
+                    .any(|(_, p)| p.price_tinybars <= cap.min(remaining))
+                    .then_some((agent.clone(), key.clone(), cap, Vec::new()))
+            })
+            .collect();
+        let mut scheduled = 0;
+        for round in 0..count {
+            let before = scheduled;
+            for (worker, (_, _, cap, crawls)) in plans.iter_mut().enumerate() {
+                let publisher = (0..publishers.len())
+                    .map(|i| publishers[(round + worker + i) % publishers.len()])
+                    .find(|(_, p)| p.price_tinybars <= (*cap).min(remaining));
+                if let Some((id, publisher)) = publisher {
+                    *cap -= publisher.price_tinybars;
+                    remaining -= publisher.price_tinybars;
+                    crawls.push((id.clone(), scheduled));
+                    scheduled += 1;
+                    if scheduled == count {
+                        break;
+                    }
+                }
+            }
+            if scheduled == count || scheduled == before {
+                break;
+            }
+        }
+        if scheduled == 0 {
+            return Err(Error::Conflict("no eligible payers for swarm crawls"));
+        }
+        plans
+    };
     let mut workers = JoinSet::new();
     let started = Instant::now();
-    let agents = app.sim.keys.len();
-    for (worker, (agent, signing_key)) in app.sim.keys.iter().enumerate() {
+    for (agent, signing_key, _, crawls) in plans {
         let app = app.clone();
-        let agent = agent.clone();
-        let signing_key = signing_key.clone();
-        let publishers = publishers.clone();
         workers.spawn(async move {
             let mut latencies = Vec::new();
-            for i in (worker..count).step_by(agents) {
+            for (publisher, i) in crawls {
                 let call = Instant::now();
                 paid_fetch(
                     &app,
                     &agent,
                     &signing_key,
-                    &publishers[(i / agents + worker) % publishers.len()],
+                    &publisher,
                     &format!("article-{i}"),
                 )
                 .await?;

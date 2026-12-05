@@ -8,6 +8,8 @@ interface IValidityVerifier {
         bytes32 claimRoot,
         bytes32 matrixRoot,
         uint256 totalPayout,
+        bytes32 debitsHash,
+        bytes32 withdrawalsHash,
         bytes calldata verifierProof
     ) external view returns (bool);
 }

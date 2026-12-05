@@ -13,7 +13,7 @@ contract OperatorVerifier is IValidityVerifier {
         operator = operator_;
     }
 
-    function verifyClose(address caller, uint64, bytes32, bytes32, uint256, bytes calldata)
+    function verifyClose(address caller, uint64, bytes32, bytes32, uint256, bytes32, bytes32, bytes calldata)
         external
         view
         override

@@ -29,10 +29,17 @@ contract CommitteeVerifier is IValidityVerifier {
         bytes32 claimRoot,
         bytes32 matrixRoot,
         uint256 totalPayout,
+        bytes32 debitsHash,
+        bytes32 withdrawalsHash,
         bytes calldata verifierProof
     ) external view override returns (bool) {
         return _verify(
-            keccak256(abi.encode(block.chainid, msg.sender, epoch, claimRoot, matrixRoot, totalPayout)), verifierProof
+            keccak256(
+                abi.encode(
+                    block.chainid, msg.sender, epoch, claimRoot, matrixRoot, totalPayout, debitsHash, withdrawalsHash
+                )
+            ),
+            verifierProof
         );
     }
 

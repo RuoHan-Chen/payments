@@ -20,6 +20,8 @@ contract CommitteeVerifierTest {
     bytes32 private constant CLAIM = bytes32(uint256(2));
     bytes32 private constant MATRIX = bytes32(uint256(3));
     uint256 private constant TOTAL = 400;
+    bytes32 private constant DEBITS = bytes32(uint256(5));
+    bytes32 private constant WITHDRAWALS = bytes32(uint256(6));
     uint256 private constant CURVE_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     CommitteeVerifier private committee;
     event log_named_bytes32(string name, bytes32 value);
@@ -66,6 +68,12 @@ contract CommitteeVerifierTest {
         sigs[1] = abi.encodePacked(r, s, uint8(1));
         require(!_verify(FIXTURE_ESCROW, abi.encode(sigs)));
         sigs[1] = _sign(2, digest);
+        vm.prank(FIXTURE_ESCROW);
+        require(
+            !committee.verifyClose(address(this), 1, CLAIM, MATRIX, TOTAL, bytes32(0), WITHDRAWALS, abi.encode(sigs))
+        );
+        vm.prank(FIXTURE_ESCROW);
+        require(!committee.verifyClose(address(this), 1, CLAIM, MATRIX, TOTAL, DEBITS, bytes32(0), abi.encode(sigs)));
         require(!_verify(address(0x4321), abi.encode(sigs)));
         vm.chainId(297);
         require(!_verify(FIXTURE_ESCROW, abi.encode(sigs)));
@@ -73,7 +81,7 @@ contract CommitteeVerifierTest {
 
     function testSwapAndCommitteeHaltPreservesClaims() public {
         OperatorVerifier operator = new OperatorVerifier(address(this));
-        BajillionEscrow escrow = new BajillionEscrow(address(operator));
+        BajillionEscrow escrow = new BajillionEscrow(address(operator), 60);
         escrow.setVerifier(address(committee));
         vm.deal(address(this), TOTAL);
         escrow.deposit{value: TOTAL}();
@@ -81,8 +89,24 @@ contract CommitteeVerifierTest {
         bytes32 claim = keccak256(
             bytes.concat(keccak256(abi.encode(block.chainid, address(escrow), uint64(1), publisher, uint256(3))))
         );
-        bytes[] memory sigs = _quorum(_closeDigest(address(escrow), 1, claim, 3));
-        escrow.closeEpoch(1, claim, MATRIX, 3, abi.encode(sigs));
+        BajillionEscrow.CloseDeltas memory deltas;
+        deltas.payers = new address[](1);
+        deltas.payers[0] = address(this);
+        deltas.debits = new uint256[](1);
+        deltas.debits[0] = 3;
+        deltas.withdrawPayers = new address[](0);
+        deltas.withdrawAmounts = new uint256[](0);
+        bytes[] memory sigs = _quorum(
+            _closeDigestWithDeltas(
+                address(escrow),
+                1,
+                claim,
+                3,
+                keccak256(abi.encode(deltas.payers, deltas.debits)),
+                keccak256(abi.encode(deltas.withdrawPayers, deltas.withdrawAmounts))
+            )
+        );
+        escrow.closeEpoch(1, claim, MATRIX, 3, deltas, abi.encode(sigs));
         bytes32 proof = keccak256("omission");
         vm.expectRevert(BajillionEscrow.InvalidChallenge.selector);
         vm.prank(address(55));
@@ -98,7 +122,7 @@ contract CommitteeVerifierTest {
         escrow.haltWithChallenge(1, proof, abi.encode(_quorum(digest)));
         require(escrow.halted() && escrow.haltedAtEpoch() == 1 && escrow.haltProofHash() == proof);
         vm.expectRevert(BajillionEscrow.Halted.selector);
-        escrow.closeEpoch(2, claim, MATRIX, 3, "");
+        escrow.closeEpoch(2, claim, MATRIX, 3, deltas, "");
         escrow.claim(1, publisher, 3, new bytes32[](0));
         require(publisher.balance == 3);
     }
@@ -111,11 +135,22 @@ contract CommitteeVerifierTest {
 
     function _verify(address escrow, bytes memory proof) private returns (bool) {
         vm.prank(escrow);
-        return committee.verifyClose(address(this), 1, CLAIM, MATRIX, TOTAL, proof);
+        return committee.verifyClose(address(this), 1, CLAIM, MATRIX, TOTAL, DEBITS, WITHDRAWALS, proof);
     }
 
     function _closeDigest(address escrow, uint64 epoch, bytes32 claim, uint256 total) private view returns (bytes32) {
-        return _digest(keccak256(abi.encode(block.chainid, escrow, epoch, claim, MATRIX, total)));
+        return _closeDigestWithDeltas(escrow, epoch, claim, total, DEBITS, WITHDRAWALS);
+    }
+
+    function _closeDigestWithDeltas(
+        address escrow,
+        uint64 epoch,
+        bytes32 claim,
+        uint256 total,
+        bytes32 debits,
+        bytes32 withdrawals
+    ) private view returns (bytes32) {
+        return _digest(keccak256(abi.encode(block.chainid, escrow, epoch, claim, MATRIX, total, debits, withdrawals)));
     }
 
     function _digest(bytes32 hash) private pure returns (bytes32) {
