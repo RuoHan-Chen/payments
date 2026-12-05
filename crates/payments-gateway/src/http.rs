@@ -91,6 +91,7 @@ pub fn router(app: App) -> Router {
         .route("/api/simulate", post(simulate))
         .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
+        .route("/api/challenge/simulate", post(simulate_challenge))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
         .route_layer(middleware::from_fn(require_control_header))
@@ -225,13 +226,18 @@ fn article(name: &str, publisher: &str, page: &str) -> String {
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
     let mut coordinator = app.coordinator.lock().await;
-    let mut state = coordinator.state();
-    state["escrow_balance_tinybars"] = json!(coordinator
+    let balance = coordinator
         .refresh_escrow_balance()
         .await
         .ok()
-        .map(|amount| amount.to_string()));
+        .map(|amount| amount.to_string());
+    let mut state = coordinator.state();
+    state["escrow_balance_tinybars"] = json!(balance);
     Json(state)
+}
+
+async fn simulate_challenge(State(app): State<App>) -> Result<impl IntoResponse> {
+    Ok(Json(app.coordinator.lock().await.simulate_omission()?))
 }
 
 async fn close_epoch(State(app): State<App>) -> Result<impl IntoResponse> {

@@ -1,4 +1,6 @@
 pub mod audit;
+pub mod challenge;
+pub mod committee;
 pub mod coordinator;
 pub mod http;
 pub mod journal;

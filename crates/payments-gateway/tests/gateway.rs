@@ -5,6 +5,7 @@ use payments_client::{Map, Namespace, SignedRequest};
 use payments_commonware::approval::SenderState;
 use payments_gateway::{
     audit::{AuditAttempt, AuditRecord, AuditSink},
+    committee::ValidatorCommittee,
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
     http::{router, App},
@@ -652,6 +653,8 @@ enum BalanceRead {
 struct ControlledBalance {
     mock: MockSettlementAdapter,
     mode: Mutex<BalanceRead>,
+    halted: AtomicBool,
+    close_unavailable: AtomicBool,
 }
 
 impl ControlledBalance {
@@ -659,14 +662,19 @@ impl ControlledBalance {
         Self {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
             mode: Mutex::new(BalanceRead::Available),
+            halted: AtomicBool::new(false),
+            close_unavailable: AtomicBool::new(false),
         }
     }
 }
 
 #[async_trait]
 impl SettlementAdapter for ControlledBalance {
-    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
-        self.mock.publish_close(manifest).await
+    async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        if self.close_unavailable.load(Ordering::Relaxed) {
+            return Err(Error::Settlement("close unavailable".into()));
+        }
+        self.mock.publish_close(manifest, verifier_proof).await
     }
 
     async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String> {
@@ -694,9 +702,125 @@ impl SettlementAdapter for ControlledBalance {
         }
     }
 
+    async fn escrow_halted(&self) -> Result<bool> {
+        Ok(self.halted.load(Ordering::Relaxed))
+    }
+
     fn network_info(&self) -> &NetworkInfo {
         self.mock.network_info()
     }
+}
+
+#[tokio::test]
+async fn halted_escrow_rejects_new_admissions_but_preserves_replays_and_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("halted.jsonl");
+    let mut settlement = ControlledBalance::new();
+    settlement.mock = MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 1_000);
+    let settlement = Arc::new(settlement);
+    let mut c = coordinator(&path, settlement.clone());
+    c.recover().await.unwrap();
+    let page = "/page";
+    let first = auth(c.quote("city-desk", page).unwrap(), "first");
+    let accepted = c.accept("city-desk", page, "paid", first.clone()).unwrap();
+    c.close_epoch().await.unwrap();
+    let next = auth(c.quote("city-desk", page).unwrap(), "next");
+    settlement.halted.store(true, Ordering::Relaxed);
+    assert_eq!(c.refresh_escrow_balance().await.unwrap(), 990);
+    assert_eq!(c.state()["escrow_halted"], true);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        c.accept("city-desk", page, "unpaid", next),
+        Err(Error::Conflict("escrow is halted"))
+    ));
+    assert_eq!(
+        c.accept("city-desk", page, "paid", first)
+            .unwrap()
+            .receipt_b64,
+        accepted.receipt_b64
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(c.state()["stats"]["epochCrawls"], 0);
+    assert_eq!(c.claim(1, Some("city-desk")).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn pending_close_rotates_committee_proof_without_republishing_audit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rotation.jsonl");
+    let settlement = Arc::new(ControlledBalance::new());
+    let sink = Arc::new(RecordingAudit::default());
+    let open = |third| {
+        audited_coordinator(&path, settlement.clone(), sink.clone())
+            .with_committee(ValidatorCommittee::new([[31; 32], [32; 32], [third; 32]]).unwrap())
+    };
+    let mut c = open(33);
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    c.accept("city-desk", "/page", "paid", auth(quote, "first"))
+        .unwrap();
+    settlement.close_unavailable.store(true, Ordering::Relaxed);
+    assert!(c
+        .close_epoch()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("close unavailable"));
+    assert_eq!(c.state()["phase"], "SUBMITTED");
+    drop(c);
+
+    let mut rotated = open(34);
+    assert!(rotated
+        .recover()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("close unavailable"));
+    drop(rotated);
+    let events: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let proofs: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "COMMITTEE_ATTESTED")
+        .map(|event| &event["attestation"])
+        .collect();
+    assert_eq!(proofs.len(), 2);
+    assert_ne!(
+        proofs[0]["verifier_proof_hex"],
+        proofs[1]["verifier_proof_hex"]
+    );
+    let manifest = &events
+        .iter()
+        .find(|event| event["event"] == "VALIDATED")
+        .unwrap()["manifest"];
+
+    settlement.close_unavailable.store(false, Ordering::Relaxed);
+    let mut recovered = open(34);
+    recovered.recover().await.unwrap();
+    let state = recovered.state();
+    let epoch = &state["history"][0];
+    assert_eq!(epoch["committee"], *proofs[1]);
+    assert_eq!(epoch["committee"]["signers"], state["committee_validators"]);
+    let published = settlement.query_epoch_root(1).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(published.claim_root).unwrap(),
+        manifest["claimRoot"]
+    );
+    assert_eq!(
+        serde_json::to_value(published.matrix_root).unwrap(),
+        manifest["matrixRoot"]
+    );
+    assert_eq!(sink.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .matches("\"event\":\"COMMITTEE_ATTESTED\"")
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -850,14 +974,14 @@ async fn deploy(
     from: &str,
     output: &Path,
     contract: &str,
-    constructor: Address,
+    constructor: &str,
 ) -> Address {
     let artifact: Value = serde_json::from_slice(
         &std::fs::read(output.join(format!("{contract}.sol/{contract}.json"))).unwrap(),
     )
     .unwrap();
     let code = artifact["bytecode"]["object"].as_str().unwrap();
-    let data = format!("{code}{:0>64}", hex::encode(constructor));
+    let data = format!("{code}{constructor}");
     let hash = rpc(
         client,
         url,
@@ -949,12 +1073,20 @@ async fn anvil_publish_and_claim() {
         deployer,
         &out,
         "OperatorVerifier",
-        evm_operator,
+        &format!("{:0>64}", hex::encode(evm_operator)),
     )
     .await;
-    let escrow = deploy(&client, &url, deployer, &out, "BajillionEscrow", verifier).await;
+    let escrow = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "BajillionEscrow",
+        &format!("{:0>64}", hex::encode(verifier)),
+    )
+    .await;
     let settlement = Arc::new(
-        EvmMerkleSettlement::connect(url, NetworkInfo::new(31337, escrow), signing_key)
+        EvmMerkleSettlement::connect(url.clone(), NetworkInfo::new(31337, escrow), signing_key)
             .await
             .unwrap(),
     );
@@ -1072,4 +1204,186 @@ async fn anvil_publish_and_claim() {
         .unwrap_err();
     assert!(duplicate.to_string().contains("reverted"), "{duplicate}");
     app.abort();
+    let _ = app.await;
+
+    let committee = ValidatorCommittee::new([[31; 32], [32; 32], [33; 32]]).unwrap();
+    let addresses = committee.addresses();
+    let constructor = format!(
+        "{:064x}{:064x}{:064x}{}",
+        64,
+        2,
+        3,
+        addresses
+            .iter()
+            .map(|a| format!("{:0>64}", &a[2..]))
+            .collect::<String>()
+    );
+    let verifier = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "CommitteeVerifier",
+        &constructor,
+    )
+    .await;
+    let swap = format!("{:0>64}", hex::encode(verifier));
+    anvil_control(
+        &client,
+        &url,
+        deployer,
+        escrow,
+        "setVerifier(address)",
+        &swap,
+    )
+    .await;
+    let (origin, app) =
+        serve(coordinator(&path, settlement.clone()).with_committee(committee)).await;
+    let control = |path: &str| {
+        client
+            .post(format!("{origin}{path}"))
+            .header("X-Bajillion-Control", "1")
+    };
+    assert!(control("/api/simulate")
+        .json(&json!({"requests":5}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert_eq!(
+        client
+            .post(format!("{origin}/api/challenge/simulate"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let omission: Value = control("/api/challenge/simulate")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(omission["opening_verified"], true);
+    assert_eq!(omission["epoch"], 2);
+    assert_eq!(omission["challenge_verified"], true);
+    assert_eq!(omission["would_halt_escrow"], true);
+    assert_eq!(omission["closed_amount"], "0");
+    assert!(
+        omission["receipt_amount"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+    assert!(settlement.query_epoch_root(2).await.unwrap().is_none());
+    let close: Value = control("/api/epochs/close")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(close["status"], "ROOT_COMMITTED");
+    assert_eq!(close["epoch"], 2);
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["verifier_mode"], "committee-2-of-3");
+    assert_eq!(
+        state["history"][1]["committee"]["signers"],
+        json!(addresses)
+    );
+    assert_eq!(state["history"][1]["committee"]["threshold"], 2);
+    let replay_path = temp.path().join("committee-replay.jsonl");
+    std::fs::copy(&path, &replay_path).unwrap();
+    let restarted = coordinator(&replay_path, settlement.clone());
+    assert_eq!(
+        restarted.state()["history"][1]["committee"],
+        state["history"][1]["committee"]
+    );
+    let claim = control("/api/epochs/2/claim")
+        .json(&json!({"publisherId":PUBLISHERS[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    assert!(control("/api/simulate")
+        .json(&json!({"requests":5}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let halt = format!(
+        "{:064x}{}{:064x}{:064x}",
+        2,
+        &omission["proof_hash"].as_str().unwrap()[2..],
+        96,
+        0
+    );
+    anvil_control(
+        &client,
+        &url,
+        deployer,
+        escrow,
+        "haltWithChallenge(uint64,bytes32,bytes)",
+        &halt,
+    )
+    .await;
+    assert!(settlement.escrow_halted().await.unwrap());
+    let blocked = control("/api/epochs/close").send().await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::BAD_GATEWAY);
+    assert!(blocked.text().await.unwrap().contains("reverted"));
+    assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
+    assert_eq!(
+        control("/api/epochs/2/claim-batch")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    app.abort();
+}
+
+async fn anvil_control(
+    client: &Client,
+    url: &str,
+    from: &str,
+    to: Address,
+    signature: &str,
+    args: &str,
+) {
+    let selector = keccak(signature.as_bytes());
+    let data = format!("0x{}{args}", hex::encode(&selector[..4]));
+    let hash = rpc(
+        client,
+        url,
+        "eth_sendTransaction",
+        json!([{"from":from,"to":display_hex(&to),"data":data,"gas":"0x50000"}]),
+    )
+    .await;
+    for _ in 0..80 {
+        let receipt = rpc(client, url, "eth_getTransactionReceipt", json!([hash])).await;
+        if !receipt.is_null() {
+            assert_eq!(receipt["status"], "0x1", "{signature}: {receipt}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{signature} receipt not available: {hash}");
 }
