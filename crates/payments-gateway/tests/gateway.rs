@@ -13,8 +13,8 @@ use payments_gateway::{
     parse_hex,
     registry::{key, key_bytes, Agent, Publisher, Registry},
     settlement::{
-        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, PublishedClose,
-        SettlementAdapter,
+        EvmMerkleSettlement, MockSettlementAdapter, NetworkInfo, NoopAuditSink, PayerEscrow,
+        PublishedClose, SettlementAdapter,
     },
     x402::{self, Authorization, Challenge, Payload, PaymentResponse},
     Address, Error, Manifest, Payout, Result,
@@ -352,20 +352,23 @@ async fn serve(c: Coordinator) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 async fn serve_with_payer(
+    c: Coordinator,
+    signer: Option<EvmMerkleSettlement>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    serve_with_agents(c, BTreeMap::from([("agent".into(), agent())]), signer).await
+}
+
+async fn serve_with_agents(
     mut c: Coordinator,
+    keys: BTreeMap<String, PrivateKey>,
     signer: Option<EvmMerkleSettlement>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     c.recover().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let app = App::new(
-        c,
-        origin.clone(),
-        BTreeMap::from([("agent".into(), agent())]),
-        NAMESPACE,
-    )
-    .unwrap()
-    .with_withdrawal_signers(signer.map(|s| ("agent".into(), s)).into_iter().collect());
+    let app = App::new(c, origin.clone(), keys, NAMESPACE)
+        .unwrap()
+        .with_withdrawal_signers(signer.map(|s| ("agent".into(), s)).into_iter().collect());
     (
         origin,
         tokio::spawn(async move {
@@ -670,6 +673,7 @@ enum BalanceRead {
 
 struct ControlledBalance {
     mock: MockSettlementAdapter,
+    payers: BTreeMap<Address, PayerEscrow>,
     mode: Mutex<BalanceRead>,
     halted: AtomicBool,
     close_unavailable: AtomicBool,
@@ -679,6 +683,7 @@ impl ControlledBalance {
     fn new() -> Self {
         Self {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
+            payers: BTreeMap::new(),
             mode: Mutex::new(BalanceRead::Available),
             halted: AtomicBool::new(false),
             close_unavailable: AtomicBool::new(false),
@@ -724,9 +729,92 @@ impl SettlementAdapter for ControlledBalance {
         Ok(self.halted.load(Ordering::Relaxed))
     }
 
+    async fn payer_escrow(&self, payer: Address) -> Result<Option<PayerEscrow>> {
+        Ok(self.payers.get(&payer).copied())
+    }
+
     fn network_info(&self) -> &NetworkInfo {
         self.mock.network_info()
     }
+}
+
+#[tokio::test]
+async fn swarm_skips_payer_that_requested_forced_withdrawal() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = registry();
+    let funded = PrivateKey::from_seed(90);
+    let address = [90; 20];
+    registry.agents.insert(
+        "funded".into(),
+        Agent {
+            name: "Funded".into(),
+            public_key: key_bytes(&funded.public_key()),
+            payer_address: address,
+            budget_tinybars: 100,
+        },
+    );
+    let mut settlement = ControlledBalance::new();
+    settlement.mock = MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 1000);
+    settlement.payers.insert(
+        payer_address(),
+        PayerEscrow {
+            balance: 100,
+            forced_at: 1,
+            ..PayerEscrow::default()
+        },
+    );
+    settlement.payers.insert(
+        address,
+        PayerEscrow {
+            balance: 22,
+            ..PayerEscrow::default()
+        },
+    );
+    let c = Coordinator::open(
+        &root.path().join("swarm.jsonl"),
+        registry,
+        operator(),
+        NAMESPACE,
+        Arc::new(settlement),
+        Arc::new(NoopAuditSink),
+    )
+    .unwrap();
+    let (origin, app) = serve_with_agents(
+        c,
+        BTreeMap::from([("agent".into(), agent()), ("funded".into(), funded)]),
+        None,
+    )
+    .await;
+    let client = Client::new();
+    let simulate = || {
+        client
+            .post(format!("{origin}/api/simulate"))
+            .header("X-Bajillion-Control", "1")
+            .json(&json!({"requests":5}))
+            .send()
+    };
+    let result: Value = simulate()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result["paid"], 2);
+    assert!(result["state"]["matrix"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|pair| pair["agentId"] == "funded"));
+    let exhausted = simulate().await.unwrap();
+    assert_eq!(exhausted.status(), StatusCode::CONFLICT);
+    assert!(exhausted
+        .text()
+        .await
+        .unwrap()
+        .contains("no eligible payers"));
+    app.abort();
 }
 
 #[tokio::test]

@@ -180,6 +180,50 @@ impl Coordinator {
         &self.config.registry
     }
 
+    pub(crate) fn swarm_capacity(&self) -> u64 {
+        if self.escrow_halted || !matches!(self.phase, Phase::Open) {
+            return 0;
+        }
+        self.cached_unallocated_escrow
+            .unwrap_or_default()
+            .saturating_sub(u64::try_from(self.open_epoch_accrued).unwrap_or(u64::MAX))
+    }
+
+    fn payer_capacity(&self, agent: &str) -> Result<u64> {
+        let payer = self
+            .registry()
+            .agents
+            .get(agent)
+            .ok_or(Error::NotFound("agent"))?;
+        let funding = self
+            .payer_escrow
+            .get(&payer.payer_address)
+            .ok_or(Error::Conflict(
+                "payer escrow unavailable; refresh and retry",
+            ))?;
+        if funding.forced_at != 0 {
+            return Err(Error::Conflict("payer has a forced withdrawal pending"));
+        }
+        let open_spend = checked_total(
+            self.matrix
+                .iter()
+                .filter(|((id, _), _)| id == agent)
+                .map(|(_, (_, amount))| *amount),
+        )?;
+        Ok(funding
+            .balance
+            .saturating_sub(funding.soft_amount)
+            .saturating_sub(u64::try_from(open_spend).unwrap_or(u64::MAX)))
+    }
+
+    pub(crate) fn swarm_payer_capacity(&self, agent: &str) -> u64 {
+        self.payer_capacity(agent).unwrap_or_default().min(
+            self.registry().agents.get(agent).map_or(0, |payer| {
+                payer.budget_tinybars - self.spent.get(agent).copied().unwrap_or_default()
+            }),
+        )
+    }
+
     pub fn with_committee(mut self, committee: ValidatorCommittee) -> Self {
         self.committee = Some(committee);
         self
@@ -315,26 +359,7 @@ impl Coordinator {
             .checked_add(u128::from(amount))
             .filter(|&total| total <= u128::from(cap))
             .ok_or(Error::Conflict("insufficient unallocated escrow"))?;
-        let payer = self
-            .registry()
-            .agents
-            .get(&payload.agent_id)
-            .ok_or(Error::NotFound("agent"))?
-            .payer_address;
-        let funding = self.payer_escrow.get(&payer).ok_or(Error::Conflict(
-            "payer escrow unavailable; refresh and retry",
-        ))?;
-        if funding.forced_at != 0 {
-            return Err(Error::Conflict("payer has a forced withdrawal pending"));
-        }
-        let payer_open_spend = checked_total(
-            self.matrix
-                .iter()
-                .filter(|((agent, _), _)| agent == &payload.agent_id)
-                .map(|(_, (_, amount))| *amount),
-        )?;
-        let available = funding.balance.saturating_sub(funding.soft_amount);
-        if payer_open_spend + u128::from(amount) > u128::from(available) {
+        if amount > self.payer_capacity(&payload.agent_id)? {
             return Err(Error::Conflict("insufficient payer escrow"));
         }
         let approved = self.approve(&payload.agent_id, publisher, amount, &payload.request_b64)?;

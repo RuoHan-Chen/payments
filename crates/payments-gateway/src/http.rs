@@ -374,37 +374,61 @@ async fn simulate(
         .run_lock
         .try_lock()
         .map_err(|_| Error::Conflict("simulation already running"))?;
-    let publishers: Vec<_> = app
-        .coordinator
-        .lock()
-        .await
-        .registry()
-        .publishers
-        .keys()
-        .cloned()
-        .collect();
-    if app.sim.keys.is_empty() || publishers.is_empty() {
-        return Err(Error::Conflict(
-            "no simulator agents or publishers configured",
-        ));
-    }
+    let plans = {
+        let coordinator = app.coordinator.lock().await;
+        let publishers: Vec<_> = coordinator.registry().publishers.iter().collect();
+        let mut remaining = coordinator.swarm_capacity();
+        let mut plans: Vec<_> = app
+            .sim
+            .keys
+            .iter()
+            .filter_map(|(agent, key)| {
+                let cap = coordinator.swarm_payer_capacity(agent);
+                publishers
+                    .iter()
+                    .any(|(_, p)| p.price_tinybars <= cap.min(remaining))
+                    .then_some((agent.clone(), key.clone(), cap, Vec::new()))
+            })
+            .collect();
+        let mut scheduled = 0;
+        for round in 0..count {
+            let before = scheduled;
+            for (worker, (_, _, cap, crawls)) in plans.iter_mut().enumerate() {
+                let publisher = (0..publishers.len())
+                    .map(|i| publishers[(round + worker + i) % publishers.len()])
+                    .find(|(_, p)| p.price_tinybars <= (*cap).min(remaining));
+                if let Some((id, publisher)) = publisher {
+                    *cap -= publisher.price_tinybars;
+                    remaining -= publisher.price_tinybars;
+                    crawls.push((id.clone(), scheduled));
+                    scheduled += 1;
+                    if scheduled == count {
+                        break;
+                    }
+                }
+            }
+            if scheduled == count || scheduled == before {
+                break;
+            }
+        }
+        if scheduled == 0 {
+            return Err(Error::Conflict("no eligible payers for swarm crawls"));
+        }
+        plans
+    };
     let mut workers = JoinSet::new();
     let started = Instant::now();
-    let agents = app.sim.keys.len();
-    for (worker, (agent, signing_key)) in app.sim.keys.iter().enumerate() {
+    for (agent, signing_key, _, crawls) in plans {
         let app = app.clone();
-        let agent = agent.clone();
-        let signing_key = signing_key.clone();
-        let publishers = publishers.clone();
         workers.spawn(async move {
             let mut latencies = Vec::new();
-            for i in (worker..count).step_by(agents) {
+            for (publisher, i) in crawls {
                 let call = Instant::now();
                 paid_fetch(
                     &app,
                     &agent,
                     &signing_key,
-                    &publishers[(i / agents + worker) % publishers.len()],
+                    &publisher,
                     &format!("article-{i}"),
                 )
                 .await?;
