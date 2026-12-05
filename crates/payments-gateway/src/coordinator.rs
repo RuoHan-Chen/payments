@@ -1,12 +1,14 @@
 use crate::{
     audit::{close_message, AuditAttempt, AuditRecord},
     challenge::{simulate_omission_challenge, OmissionReport},
-    committee::{CommitteeAttestation, ValidatorCommittee},
+    committee::{CommitteeAttestation, RemoteCommittee, ValidatorCommittee},
+    da::{encode_close, ClearingContext, CloseBundleBody, DaCloseBundle, DaStore},
     display_hex,
     journal::{Accepted, Config, Event, Journal, Quote},
     merkle,
     registry::{key, key_bytes, Registry},
     settlement::{AuditSink, Claims, CloseHistory, PayerEscrow, PublishedClose, SettlementAdapter},
+    validator::{challenge_evidence, ChallengeRequest},
     x402::{self, Authorization, PaymentResponse, QuoteDetails, ReceiptDetails, Requirements},
     Address, Error, Hash, Manifest, Payout, Result,
 };
@@ -45,7 +47,7 @@ enum Phase {
 }
 
 enum CloseError {
-    BlockedAudit(Error),
+    Retryable(Error),
     Fatal(Error),
 }
 
@@ -57,6 +59,10 @@ impl From<Error> for CloseError {
 
 pub struct Coordinator {
     journal: Journal,
+    da: DaStore,
+    da_hashes: BTreeMap<u64, Hash>,
+    previous_close: Option<String>,
+    namespace_bytes: Vec<u8>,
     config: Config,
     operator: PrivateKey,
     namespace: Namespace,
@@ -69,6 +75,7 @@ pub struct Coordinator {
     audit_attempt: Option<AuditAttempt>,
     audit_records: BTreeMap<u64, AuditRecord>,
     committee: Option<ValidatorCommittee>,
+    remote_committee: Option<RemoteCommittee>,
     committee_records: BTreeMap<u64, CommitteeAttestation>,
     epoch: u64,
     phase: Phase,
@@ -119,6 +126,10 @@ impl Coordinator {
         };
         let mut this = Self {
             journal,
+            da: DaStore::alongside(path),
+            da_hashes: BTreeMap::new(),
+            previous_close: None,
+            namespace_bytes: namespace.to_vec(),
             config,
             operator,
             namespace: Namespace::new(namespace),
@@ -131,6 +142,7 @@ impl Coordinator {
             audit_attempt: None,
             audit_records: BTreeMap::new(),
             committee: None,
+            remote_committee: None,
             committee_records: BTreeMap::new(),
             epoch: FIRST_EPOCH,
             phase: Phase::Open,
@@ -178,6 +190,38 @@ impl Coordinator {
 
     pub fn registry(&self) -> &Registry {
         &self.config.registry
+    }
+
+    pub fn clearing_context(&self) -> ClearingContext {
+        ClearingContext {
+            chain_id: self.config.chain_id,
+            escrow_address: self.config.escrow,
+            operator: self.config.operator,
+            namespace: x402::base64(&self.namespace_bytes),
+            registry_snapshot: self.registry().clone(),
+        }
+    }
+
+    pub fn da_bundle(&self, epoch: u64) -> Result<DaCloseBundle> {
+        let hash = self
+            .da_hashes
+            .get(&epoch)
+            .ok_or(Error::NotFound("DA bundle"))?;
+        if !self.history.contains_key(&epoch) {
+            return Err(Error::NotFound("DA bundle"));
+        }
+        self.da.get(*hash)
+    }
+
+    pub fn da_bundle_by_hash(&self, hash: Hash) -> Result<DaCloseBundle> {
+        if !self
+            .da_hashes
+            .iter()
+            .any(|(epoch, &stored)| stored == hash && self.history.contains_key(epoch))
+        {
+            return Err(Error::NotFound("DA bundle"));
+        }
+        self.da.get(hash)
     }
 
     fn matches_journal_config(&self, saved: &Config) -> bool {
@@ -275,6 +319,30 @@ impl Coordinator {
     pub fn with_committee(mut self, committee: ValidatorCommittee) -> Self {
         self.committee = Some(committee);
         self
+    }
+
+    pub fn with_remote_committee(mut self, committee: RemoteCommittee) -> Self {
+        self.remote_committee = Some(committee);
+        self
+    }
+
+    pub async fn attest_challenge(
+        &self,
+        epoch: u64,
+        receipt: String,
+    ) -> Result<(OmissionReport, CommitteeAttestation)> {
+        let committee = self
+            .remote_committee
+            .as_ref()
+            .ok_or(Error::Conflict("remote validators are not configured"))?;
+        let request = ChallengeRequest {
+            da_bundle: self.da_bundle(epoch)?,
+            claimed_epoch: epoch,
+            receipt,
+            simulated_omitted_close: None,
+        };
+        let (report, hash) = challenge_evidence(&request)?;
+        Ok((report, committee.attest_challenge(&request, hash).await?))
     }
 
     pub fn simulate_omission(&self) -> Result<OmissionReport> {
@@ -574,41 +642,14 @@ impl Coordinator {
             &self.checkpoint,
         )
         .ok_or(Error::Conflict("Commonware close validation failed"))?;
-        let registry = self.registry();
-        let agents: BTreeMap<_, _> = registry
-            .agents
-            .iter()
-            .map(|(id, a)| (a.public_key, id))
-            .collect();
-        let publishers: BTreeMap<_, _> = registry
-            .publishers
-            .iter()
-            .map(|(id, p)| (p.public_key, (id, p.payout)))
-            .collect();
-        let mut totals = BTreeMap::<Address, u64>::new();
-        let mut debits = BTreeMap::<Address, u64>::new();
-        let mut pairs = BTreeMap::new();
-        for row in signed.rows() {
-            let agent = agents
-                .get(&key_bytes(&row.account))
-                .ok_or(Error::Conflict("unknown close payer"))?;
-            for (key, amount) in row.payments.iter() {
-                let debit = debits
-                    .entry(registry.agents[*agent].payer_address)
-                    .or_default();
-                *debit = debit
-                    .checked_add(amount)
-                    .ok_or(Error::Conflict("payer debit overflow"))?;
-                let (publisher, addr) = publishers
-                    .get(&key_bytes(key))
-                    .ok_or(Error::Conflict("unknown close payee"))?;
-                let total = totals.entry(*addr).or_default();
-                *total = total
-                    .checked_add(amount)
-                    .ok_or(Error::Conflict("publisher payout overflow"))?;
-                pairs.insert(((*agent).clone(), (*publisher).clone()), amount);
-            }
-        }
+        let (manifest, pairs) = project_close(
+            signed,
+            self.registry(),
+            self.config.chain_id,
+            self.config.escrow,
+            next.summary.matrix.as_ref().try_into().unwrap(),
+            withdrawals,
+        )?;
         if pairs.len() != self.matrix.len()
             || self
                 .matrix
@@ -619,54 +660,95 @@ impl Coordinator {
                 "signed close does not match the journaled payments",
             ));
         }
-        let payer_debits = checked_total(self.matrix.values().map(|(_, amount)| *amount))?;
-        let total_payout = checked_total(totals.values().copied())?;
-        if payer_debits != total_payout {
-            return Err(Error::Conflict(
-                "publisher credits do not equal payer debits",
-            ));
-        }
-        let leaves: Vec<_> = totals
-            .iter()
-            .map(|(address, amount)| {
-                merkle::leaf(
-                    self.config.chain_id,
-                    self.config.escrow,
-                    self.epoch,
-                    *address,
-                    *amount,
-                )
-            })
-            .collect();
-        let (claim_root, proofs) = merkle::tree(&leaves).ok_or(Error::Conflict("empty close"))?;
-        let payouts = totals
-            .into_iter()
-            .zip(proofs)
-            .map(|((publisher, amount_tinybars), proof)| Payout {
-                publisher,
-                amount_tinybars,
-                proof,
-            })
-            .collect();
-        Ok((
-            Manifest {
-                epoch: self.epoch,
-                matrix_root: next.summary.matrix.as_ref().try_into().unwrap(),
-                claim_root,
-                total_payout,
-                active_pairs: pairs.len(),
-                payouts,
-                payer_debits: debits.into_iter().collect(),
-                withdrawals: withdrawals.to_vec(),
-            },
-            next,
-        ))
+        Ok((manifest, next))
     }
+}
 
+type PaymentPairs = BTreeMap<(String, String), u64>;
+
+pub(crate) fn project_close(
+    signed: &SignedClose,
+    registry: &Registry,
+    chain_id: u64,
+    escrow: Address,
+    matrix_root: Hash,
+    withdrawals: &[(Address, u64)],
+) -> Result<(Manifest, PaymentPairs)> {
+    let agents: BTreeMap<_, _> = registry
+        .agents
+        .iter()
+        .map(|(id, a)| (a.public_key, id))
+        .collect();
+    let publishers: BTreeMap<_, _> = registry
+        .publishers
+        .iter()
+        .map(|(id, p)| (p.public_key, (id, p.payout)))
+        .collect();
+    let mut totals = BTreeMap::<Address, u64>::new();
+    let mut debits = BTreeMap::<Address, u64>::new();
+    let mut pairs = BTreeMap::new();
+    for row in signed.rows() {
+        let agent = agents
+            .get(&key_bytes(&row.account))
+            .ok_or(Error::Conflict("unknown close payer"))?;
+        for (key, amount) in row.payments.iter() {
+            let debit = debits
+                .entry(registry.agents[*agent].payer_address)
+                .or_default();
+            *debit = debit
+                .checked_add(amount)
+                .ok_or(Error::Conflict("payer debit overflow"))?;
+            let (publisher, addr) = publishers
+                .get(&key_bytes(key))
+                .ok_or(Error::Conflict("unknown close payee"))?;
+            let total = totals.entry(*addr).or_default();
+            *total = total
+                .checked_add(amount)
+                .ok_or(Error::Conflict("publisher payout overflow"))?;
+            pairs.insert(((*agent).clone(), (*publisher).clone()), amount);
+        }
+    }
+    let payer_debits = checked_total(debits.values().copied())?;
+    let total_payout = checked_total(totals.values().copied())?;
+    if payer_debits != total_payout {
+        return Err(Error::Conflict(
+            "publisher credits do not equal payer debits",
+        ));
+    }
+    let leaves: Vec<_> = totals
+        .iter()
+        .map(|(address, amount)| merkle::leaf(chain_id, escrow, signed.epoch(), *address, *amount))
+        .collect();
+    let (claim_root, proofs) = merkle::tree(&leaves).ok_or(Error::Conflict("empty close"))?;
+    let payouts = totals
+        .into_iter()
+        .zip(proofs)
+        .map(|((publisher, amount_tinybars), proof)| Payout {
+            publisher,
+            amount_tinybars,
+            proof,
+        })
+        .collect();
+    Ok((
+        Manifest {
+            epoch: signed.epoch(),
+            matrix_root,
+            claim_root,
+            total_payout,
+            active_pairs: pairs.len(),
+            payouts,
+            payer_debits: debits.into_iter().collect(),
+            withdrawals: withdrawals.to_vec(),
+        },
+        pairs,
+    ))
+}
+
+impl Coordinator {
     /// Returns None for an empty epoch, leaving its number available for the next real close.
     pub async fn close_epoch(&mut self) -> Result<Option<(Manifest, String)>> {
         self.try_close_epoch().await.map_err(|error| match error {
-            CloseError::BlockedAudit(error) | CloseError::Fatal(error) => error,
+            CloseError::Retryable(error) | CloseError::Fatal(error) => error,
         })
     }
 
@@ -684,8 +766,12 @@ impl Coordinator {
             self.freeze()?;
         }
         if matches!(self.phase, Phase::Frozen) {
-            let payer_escrow = self.read_payer_escrow(0).await?;
-            let (mut manifest, next) = self.validate_close(&self.signed_close()?, &[])?;
+            let payer_escrow = self
+                .read_payer_escrow(0)
+                .await
+                .map_err(CloseError::Retryable)?;
+            let signed = self.signed_close()?;
+            let (mut manifest, next) = self.validate_close(&signed, &[])?;
             let debits: BTreeMap<_, _> = manifest.payer_debits.iter().copied().collect();
             manifest.withdrawals = payer_escrow
                 .iter()
@@ -697,9 +783,20 @@ impl Coordinator {
                     (amount != 0 && funding.forced_at == 0).then_some((payer, amount))
                 })
                 .collect();
-            self.journal.append(&Event::Validated {
+            let bundle = DaCloseBundle::new(CloseBundleBody {
+                context: self.clearing_context(),
+                prev_epoch: self.checkpoint.summary.epoch,
+                prev_matrix_root: self.checkpoint.summary.matrix.as_ref().try_into().unwrap(),
+                previous_close: self.previous_close.clone(),
+                close: encode_close(&signed),
                 manifest: manifest.clone(),
             })?;
+            let da_hash = self.da.put(&bundle)?;
+            self.journal.append(&Event::Validated {
+                manifest: manifest.clone(),
+                da_hash: Some(da_hash),
+            })?;
+            self.da_hashes.insert(self.epoch, da_hash);
             self.manifest = Some(manifest);
             self.pending_checkpoint = Some(next);
             self.phase = Phase::Validated;
@@ -708,9 +805,13 @@ impl Coordinator {
             .manifest
             .clone()
             .ok_or(Error::Conflict("missing validated manifest"))?;
-        let published = self.settlement.query_epoch_root(self.epoch).await?;
+        let published = self
+            .settlement
+            .query_epoch_root(self.epoch)
+            .await
+            .map_err(CloseError::Retryable)?;
         let proof = if published.is_none() {
-            self.committee_proof(&manifest)?
+            self.committee_proof(&manifest).await?
         } else {
             vec![]
         };
@@ -729,14 +830,19 @@ impl Coordinator {
             }
             match self.settlement.publish_close(&manifest, &proof).await {
                 Ok(hash) => hash,
-                Err(error) => match self.settlement.query_epoch_root(self.epoch).await? {
+                Err(error) => match self
+                    .settlement
+                    .query_epoch_root(self.epoch)
+                    .await
+                    .map_err(CloseError::Retryable)?
+                {
                     Some(close) => {
                         matches_published(&manifest, &close)?;
                         close.tx_hash
                     }
                     None => {
                         let _ = self.refresh_escrow_balance().await;
-                        return Err(error.into());
+                        return Err(CloseError::Retryable(error));
                     }
                 },
             }
@@ -752,19 +858,52 @@ impl Coordinator {
         Ok(Some((manifest, hash)))
     }
 
-    fn committee_proof(&mut self, manifest: &Manifest) -> Result<Vec<u8>> {
-        if let Some(committee) = self.committee.as_ref().filter(|committee| {
+    async fn committee_proof(
+        &mut self,
+        manifest: &Manifest,
+    ) -> std::result::Result<Vec<u8>, CloseError> {
+        let attestation = if let Some(committee) = &self.remote_committee {
+            if self
+                .committee_records
+                .get(&self.epoch)
+                .is_some_and(|saved| committee.accepts_attestation(saved))
+            {
+                None
+            } else {
+                let hash = self
+                    .da_hashes
+                    .get(&self.epoch)
+                    .ok_or(CloseError::Retryable(Error::Conflict(
+                        "pending close has no DA bundle for remote committee",
+                    )))?;
+                let bundle = self.da.get(*hash)?;
+                if bundle.body.manifest != *manifest {
+                    return Err(Error::Conflict("DA manifest does not match pending close").into());
+                }
+                Some(
+                    committee
+                        .attest_close(&bundle)
+                        .await
+                        .map_err(CloseError::Retryable)?,
+                )
+            }
+        } else if let Some(committee) = self.committee.as_ref().filter(|committee| {
             !self
                 .committee_records
                 .get(&self.epoch)
                 .is_some_and(|attestation| committee.accepts_attestation(attestation))
         }) {
             let signed = self.signed_close()?;
-            let attestation =
+            Some(
                 committee.attest_close(self.settlement.network_info(), manifest, || {
                     self.validate_close(&signed, &manifest.withdrawals)
                         .map(|(manifest, _)| manifest)
-                })?;
+                })?,
+            )
+        } else {
+            None
+        };
+        if let Some(attestation) = attestation {
             self.journal.append(&Event::CommitteeAttested {
                 epoch: self.epoch,
                 attestation: attestation.clone(),
@@ -776,7 +915,7 @@ impl Coordinator {
         };
         let proof = &attestation.verifier_proof_hex;
         hex::decode(proof.trim_start_matches("0x"))
-            .map_err(|_| Error::Conflict("invalid journaled committee proof"))
+            .map_err(|_| Error::Conflict("invalid journaled committee proof").into())
     }
 
     async fn audit_close(&mut self, manifest: &Manifest) -> std::result::Result<(), CloseError> {
@@ -794,19 +933,23 @@ impl Coordinator {
             self.audit_attempt = Some(attempt);
         }
         if self.pending_audit_topic_missing() {
-            return Err(CloseError::BlockedAudit(Error::Conflict(
+            return Err(CloseError::Retryable(Error::Conflict(
                 "pending audit requires its original HCS topic",
             )));
         }
         let attempt = self.audit_attempt.as_ref().unwrap();
-        let message = close_message(manifest, self.settlement.network_info());
+        let message = close_message(
+            manifest,
+            self.settlement.network_info(),
+            self.da_hashes.get(&self.epoch),
+        );
         let record = self
             .audit
             .record_close(attempt, &message)
             .await
-            .map_err(CloseError::BlockedAudit)?;
+            .map_err(CloseError::Retryable)?;
         if !record.matches(attempt, &message) {
-            return Err(CloseError::BlockedAudit(Error::Conflict(
+            return Err(CloseError::Retryable(Error::Conflict(
                 "HCS evidence does not match validated close",
             )));
         }
@@ -828,6 +971,7 @@ impl Coordinator {
     }
 
     fn commit(&mut self, tx_hash: String) -> Result<()> {
+        self.previous_close = Some(encode_close(&self.signed_close()?));
         let manifest = self
             .manifest
             .take()
@@ -905,7 +1049,10 @@ impl Coordinator {
             Event::Frozen { epoch } if epoch == self.epoch && matches!(self.phase, Phase::Open) => {
                 self.phase = Phase::Frozen
             }
-            Event::Validated { mut manifest } if matches!(self.phase, Phase::Frozen) => {
+            Event::Validated {
+                mut manifest,
+                da_hash,
+            } if matches!(self.phase, Phase::Frozen) => {
                 let (rebuilt, next) =
                     self.validate_close(&self.signed_close()?, &manifest.withdrawals)?;
                 if self.settlement.is_mock() && manifest.payer_debits.is_empty() {
@@ -915,6 +1062,9 @@ impl Coordinator {
                     return Err(Error::Conflict(
                         "journaled manifest differs from recovered close",
                     ));
+                }
+                if let Some(hash) = da_hash {
+                    self.da_hashes.insert(self.epoch, hash);
                 }
                 self.manifest = Some(manifest);
                 self.pending_checkpoint = Some(next);
@@ -938,7 +1088,11 @@ impl Coordinator {
                         .is_some_and(|(attempt, manifest)| {
                             record.matches(
                                 attempt,
-                                &close_message(manifest, self.settlement.network_info()),
+                                &close_message(
+                                    manifest,
+                                    self.settlement.network_info(),
+                                    self.da_hashes.get(&epoch),
+                                ),
                             )
                         }) =>
             {
@@ -994,7 +1148,7 @@ impl Coordinator {
         } else if !matches!(self.phase, Phase::Open) {
             match self.try_close_epoch().await {
                 Ok(_) => {}
-                Err(CloseError::BlockedAudit(error)) => {
+                Err(CloseError::Retryable(error)) => {
                     eprintln!("Epoch {} remains frozen: {error}", self.epoch);
                 }
                 Err(CloseError::Fatal(error)) => return Err(error),
@@ -1138,6 +1292,7 @@ impl Coordinator {
             json!({"epoch":m.epoch,"claimRoot":display_hex(&m.claim_root),"matrixRoot":display_hex(&m.matrix_root),
                 "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),
                 "audit":self.audit_records.get(&m.epoch).map(AuditRecord::state),
+                "da_hash":self.da_hashes.get(&m.epoch).map(|hash| display_hex(hash)),
                 "committee":self.committee_records.get(&m.epoch),"payouts":payouts})
         }).collect();
         let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
@@ -1153,8 +1308,10 @@ impl Coordinator {
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
         "escrow_halted":self.escrow_halted,
-        "verifier_mode":if self.committee.is_some() {"committee-2-of-3"} else {"operator"},
-        "committee_validators":self.committee.as_ref().map(ValidatorCommittee::addresses).into_iter().flatten().collect::<Vec<_>>(),
+        "verifier_mode":if self.committee.is_some() || self.remote_committee.is_some() {"committee-2-of-3"} else {"operator"},
+        "committee_mode":if self.remote_committee.is_some() {"remote"} else {"local"},
+        "committee_validators":self.remote_committee.as_ref().map(RemoteCommittee::addresses)
+            .or_else(|| self.committee.as_ref().map(ValidatorCommittee::addresses)).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
         "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
     }

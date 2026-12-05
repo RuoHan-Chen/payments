@@ -12,4 +12,7 @@ interface IValidityVerifier {
         bytes32 withdrawalsHash,
         bytes calldata verifierProof
     ) external view returns (bool);
+
+    function verifyChallenge(address caller, uint64 epoch, bytes32 proofHash, bytes calldata verifierProof)
+        external view returns (bool);
 }

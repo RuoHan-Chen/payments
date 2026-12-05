@@ -18,8 +18,10 @@ session=$(mktemp -d "$HOME/bajillion-anvil.XXXXXXXX")
 anvil --quiet --host 127.0.0.1 --port "$rpc_port" --chain-id 31337 >"$session/anvil.log" 2>&1 &
 anvil_pid=$!
 gateway_pid=
+validator_pids=()
 cleanup() {
     if [[ -n "$gateway_pid" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi
+    for pid in "${validator_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     kill "$anvil_pid" 2>/dev/null || true
     wait "$anvil_pid" 2>/dev/null || true
 }
@@ -47,7 +49,18 @@ deploy() {
     code=$(jq -er '.bytecode.object' "$root/contracts/out/$contract.sol/$contract.json")
     "${send[@]}" --create "$code" "$@" | jq -er '.contractAddress'
 }
-verifier=$(deploy OperatorVerifier 'constructor(address)' "$operator")
+if [[ ${BAJILLION_REMOTE_DEMO:-0} == 1 ]]; then
+    validators=$(cast wallet new --number 3 --json)
+    BAJILLION_VALIDATOR_ADDRESSES=$(jq -er 'map(.address) | join(",")' <<<"$validators")
+    verifier=$(deploy CommitteeVerifier 'constructor(address[],uint256)' "[$BAJILLION_VALIDATOR_ADDRESSES]" 2)
+    IFS=, read -ra validator_keys <<<"$(jq -er 'map(.private_key) | join(",")' <<<"$validators")"
+    unset validators
+    base_port=${BAJILLION_VALIDATOR_BASE_PORT:-3101}
+    BAJILLION_VALIDATOR_URLS="http://127.0.0.1:$base_port,http://127.0.0.1:$((base_port+1)),http://127.0.0.1:$((base_port+2))"
+    export BAJILLION_VALIDATOR_ADDRESSES BAJILLION_VALIDATOR_URLS
+else
+    verifier=$(deploy OperatorVerifier 'constructor(address)' "$operator")
+fi
 BAJILLION_ESCROW=$(deploy BajillionEscrow 'constructor(address,uint64)' "$verifier" 60)
 # Local Anvil uses one wei per displayed tinybar.
 wallets=$(cast wallet new --number 5 --json)
@@ -66,6 +79,38 @@ export BAJILLION_OPERATOR_KEY=$(openssl rand -hex 32)
 export BAJILLION_DEMO_SEED=$(openssl rand -hex 32)
 export BAJILLION_CHAIN_ID=31337 BAJILLION_RPC_URL="$rpc" BAJILLION_JOURNAL="$session/journal.jsonl"
 echo "Anvil: $rpc · escrow: $BAJILLION_ESCROW · journal: $BAJILLION_JOURNAL"
-cargo run -p payments-gateway &
+cargo build -p payments-gateway --bins
+target_dir=$(cargo metadata --no-deps --format-version 1 | jq -er '.target_directory')
+"$target_dir/debug/payments-gateway" &
 gateway_pid=$!
+if [[ ${BAJILLION_REMOTE_DEMO:-0} == 1 ]]; then
+    context="$session/validator-context.json"
+    for _ in {1..80}; do
+        kill -0 "$gateway_pid" 2>/dev/null || exit 1
+        if curl -fsS "http://${BAJILLION_BIND:-127.0.0.1:3000}/api/da/context" >"$context" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    [[ -s "$context" ]]
+    for i in 0 1 2; do
+        bind="127.0.0.1:$((base_port+i))"
+        env -i PATH="$PATH" BAJILLION_RPC_URL="$rpc" BAJILLION_VALIDATOR_CONTEXT="$context" \
+            BAJILLION_VALIDATOR_BIND="$bind" BAJILLION_VALIDATOR_KEY="${validator_keys[i]}" \
+            "$target_dir/debug/payments-validator" &
+        validator_pids+=("$!")
+        for _ in {1..80}; do
+            kill -0 "${validator_pids[i]}" 2>/dev/null || exit 1
+            if curl -fsS "http://$bind/health" >/dev/null 2>&1; then break; fi
+            sleep 0.1
+        done
+        curl -fsS "http://$bind/health" >/dev/null
+        echo "Validator $((i+1)): http://$bind · process ${validator_pids[i]}"
+    done
+    unset validator_keys
+    if [[ ${BAJILLION_DEMO_OFFLINE_VALIDATOR:-0} == 1 ]]; then
+        kill "${validator_pids[2]}"
+        wait "${validator_pids[2]}" 2>/dev/null || true
+        unset 'validator_pids[2]'
+        echo 'Validator 3 is offline; two signatures still suffice.'
+    fi
+fi
 wait "$gateway_pid"
