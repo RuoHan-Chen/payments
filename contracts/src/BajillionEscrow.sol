@@ -3,10 +3,6 @@ pragma solidity ^0.8.28;
 
 import {IValidityVerifier} from "./IValidityVerifier.sol";
 
-interface IChallengeVerifier {
-    function verifyChallenge(uint64 epoch, bytes32 proofHash, bytes calldata verifierProof) external view returns (bool);
-}
-
 contract BajillionEscrow {
     error NotOwner();
     error InvalidVerifier();
@@ -52,7 +48,7 @@ contract BajillionEscrow {
     event VerifierUpdated(address indexed verifier);
     event EpochClosed(uint64 indexed epoch, bytes32 claimRoot, bytes32 matrixRoot, uint256 totalPayout);
     event PayoutClaimed(uint64 indexed epoch, address indexed publisher, uint256 amount);
-    event EscrowHalted(uint64 indexed epoch, bytes32 indexed proofHash);
+    event ContractHaltedByChallenge(uint64 indexed epoch, bytes32 indexed proofHash);
 
     address public immutable owner;
     IValidityVerifier public verifier;
@@ -229,7 +225,7 @@ contract BajillionEscrow {
         if (halted) revert Halted();
         if (epoch == 0 || epoch > lastEpoch || proofHash == bytes32(0)) revert InvalidChallenge();
         if (msg.sender != owner) {
-            try IChallengeVerifier(address(verifier)).verifyChallenge(epoch, proofHash, verifierProof) returns (
+            try verifier.verifyChallenge(msg.sender, epoch, proofHash, verifierProof) returns (
                 bool authorized
             ) {
                 if (!authorized) revert InvalidChallenge();
@@ -240,7 +236,7 @@ contract BajillionEscrow {
         halted = true;
         haltProofHash = proofHash;
         haltedAtEpoch = epoch;
-        emit EscrowHalted(epoch, proofHash);
+        emit ContractHaltedByChallenge(epoch, proofHash);
     }
 
     function claim(uint64 epoch, address payable publisher, uint256 amount, bytes32[] calldata proof) external {

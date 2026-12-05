@@ -103,6 +103,7 @@ pub fn router(app: App) -> Router {
         .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
         .route("/api/challenge/simulate", post(simulate_challenge))
+        .route("/api/challenge/attest", post(attest_challenge))
         .route("/api/payers/{agent}/withdraw", post(withdraw))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
@@ -110,8 +111,28 @@ pub fn router(app: App) -> Router {
         .route("/", get(index))
         .route("/crawl/{publisher}/{page}", get(crawl))
         .route("/api/state", get(state))
+        .route("/api/da/context", get(da_context))
+        .route("/api/da/{epoch}", get(da_by_epoch))
+        .route("/api/da/by-hash/{hash}", get(da_by_hash))
         .layer(DefaultBodyLimit::max(2_048))
         .with_state(app)
+}
+
+async fn da_context(State(app): State<App>) -> impl IntoResponse {
+    Json(app.coordinator.lock().await.clearing_context())
+}
+
+async fn da_by_epoch(State(app): State<App>, Path(epoch): Path<u64>) -> Result<impl IntoResponse> {
+    Ok(Json(app.coordinator.lock().await.da_bundle(epoch)?))
+}
+
+async fn da_by_hash(State(app): State<App>, Path(hash): Path<String>) -> Result<impl IntoResponse> {
+    Ok(Json(
+        app.coordinator
+            .lock()
+            .await
+            .da_bundle_by_hash(crate::da::decode_hash(&hash)?)?,
+    ))
 }
 
 async fn require_control_header(request: Request, next: Next) -> Response {
@@ -302,6 +323,25 @@ async fn withdraw(
 
 async fn simulate_challenge(State(app): State<App>) -> Result<impl IntoResponse> {
     Ok(Json(app.coordinator.lock().await.simulate_omission()?))
+}
+
+#[derive(Deserialize)]
+struct ChallengeInput {
+    epoch: u64,
+    receipt: String,
+}
+
+async fn attest_challenge(
+    State(app): State<App>,
+    Json(input): Json<ChallengeInput>,
+) -> Result<impl IntoResponse> {
+    let (report, attestation) = app
+        .coordinator
+        .lock()
+        .await
+        .attest_challenge(input.epoch, input.receipt)
+        .await?;
+    Ok(Json(json!({"report":report,"attestation":attestation})))
 }
 
 async fn close_epoch(State(app): State<App>) -> Result<impl IntoResponse> {

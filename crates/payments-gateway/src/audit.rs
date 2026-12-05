@@ -1,4 +1,4 @@
-use crate::{display_hex, settlement::NetworkInfo, Error, Manifest, Result};
+use crate::{display_hex, settlement::NetworkInfo, Error, Hash, Manifest, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -57,8 +57,8 @@ impl AuditRecord {
     }
 }
 
-pub fn close_message(manifest: &Manifest, network: &NetworkInfo) -> String {
-    json!({
+pub fn close_message(manifest: &Manifest, network: &NetworkInfo, da_hash: Option<&Hash>) -> String {
+    let mut message = json!({
         "v": 1,
         "epoch": manifest.epoch,
         "claimRoot": display_hex(&manifest.claim_root),
@@ -67,8 +67,11 @@ pub fn close_message(manifest: &Manifest, network: &NetworkInfo) -> String {
         "activePairs": manifest.active_pairs,
         "escrow": display_hex(&network.escrow),
         "chainId": network.chain_id,
-    })
-    .to_string()
+    });
+    if let Some(hash) = da_hash {
+        message["daHash"] = json!(display_hex(hash));
+    }
+    message.to_string()
 }
 
 #[async_trait]
@@ -203,7 +206,7 @@ mod tests {
             payer_debits: vec![],
             withdrawals: vec![],
         };
-        let message = close_message(&manifest, &NetworkInfo::new(296, [3; 20]));
+        let message = close_message(&manifest, &NetworkInfo::new(296, [3; 20]), None);
         assert_eq!(
             message,
             format!(

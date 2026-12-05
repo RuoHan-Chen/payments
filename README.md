@@ -15,15 +15,24 @@ The dashboard's **Simulate Omission Challenge** uses a real paid receipt to veri
 
 **Milestone 4: payer escrow and withdrawals.** Each agent maps to its own EVM payer address. The gateway caps new admissions using cached payer funding, less open-epoch spend and any pending soft withdrawal. A forced request blocks new admissions for that payer once observed. Each committee close binds the exact payer debits and cooperative withdrawals. A soft request moves funds into a separate pull claim when a paid epoch closes; if no paid epoch closes, the payer can use the forced exit instead. A payer can exit after the on-chain delay or immediately on halt. Finalized publisher and withdrawal claims stay available. An exit can leave accepted but unsettled receipts unpaid, and a close involving an exited payer can freeze. This is a local demo, not a production guarantee of settlement.
 
+**Milestone 5: independent validators and close data.** Each `payments-validator` process receives only its own ECDSA key and a pinned public clearing context (chain, escrow, operator public key, namespace and registry). It recomputes Commonware and payout roots against the previous settled matrix and verifies the debit allocation before signing. The gateway verifies the expected signer on each response and proceeds on two valid signatures. The in-process committee remains available as a separate local mode; it does not override a failed remote quorum.
+
+Close bundles include both the signed close and its predecessor, registry and payout data, and the exact signed debit and cooperative withdrawal pairs. The DA hash is SHA-256 over the compact UTF-8 JSON encoding of the bundle's `body` with recursively sorted object keys (excluding the `da_hash` wrapper). Bundles live in `da/` alongside the journal and can be retrieved without a control header at `/api/da/{epoch}` or `/api/da/by-hash/{da_hash}`. When HCS is configured it anchors the hash along with the roots. HCS does not store the full bundle. This filesystem and HTTP demo does not ensure replicated availability; production validators need independently administered keys, RPC access and authenticated provisioning of the public context. The demo uses one host and its gateway's loopback bind is unchanged.
+
+Validators only sign **real** omission evidence against an already committed matrix and claim root. The dashboard's simulation will not produce a halt authorization. For a settled omission, `POST /api/challenge/attest` accepts the epoch and base64 receipt and returns the proof hash and ABI-encoded quorum proof. Any caller can submit them to `haltWithChallenge` without an operator signature. The escrow still trusts the verifier, and the owner can replace it or halt in an emergency; Solidity does not verify the Commonware proof. Milestone 5 was not deployed on Testnet.
+
 ### Quickstart: local Anvil
 
 Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq`, `curl`, and OpenSSL. From the repo root:
 
 ```sh
 bash scripts/demo-anvil.sh
+
+# Or run three validator processes and take one offline before the first close:
+BAJILLION_REMOTE_DEMO=1 BAJILLION_DEMO_OFFLINE_VALIDATOR=1 bash scripts/demo-anvil.sh
 ```
 
-Open **http://127.0.0.1:3000/**. The script starts a fresh local chain on port 8545, deploys both contracts, funds five segregated payer accounts, and runs the gateway. It generates ephemeral local keys and writes the journal under your home directory. Press Ctrl-C to stop both processes; use a fresh run for a clean demo. Set `BAJILLION_ANVIL_PORT` to move the local RPC port if needed. Anvil uses 1 wei per displayed tinybar; no real HBAR is involved. To try a withdrawal, run a paid crawl, use **Request Soft** in **Payer Escrow & Withdrawals**, close the epoch, then use **Claim Withdrawal**. To try the escape hatch, use **Request Forced**, wait 60 seconds, then use **Execute Forced**.
+Open **http://127.0.0.1:3000/**. The script starts a fresh local chain on port 8545, deploys both contracts, funds five segregated payer accounts, and runs the gateway. It generates ephemeral local keys and writes the journal under your home directory. Press Ctrl-C to stop the demo processes; use a fresh run for a clean demo. If port 3000 is in use, set `BAJILLION_BIND=127.0.0.1:3300`. Set `BAJILLION_ANVIL_PORT` and `BAJILLION_VALIDATOR_BASE_PORT` to move the local RPC and validator ports if needed. Anvil uses 1 wei per displayed tinybar; no real HBAR is involved. To try a withdrawal, run a paid crawl, use **Request Soft** in **Payer Escrow & Withdrawals**, close the epoch, then use **Claim Withdrawal**. To try the escape hatch, use **Request Forced**, wait 60 seconds, then use **Execute Forced**.
 
 ### Quickstart: Hedera Testnet
 
@@ -42,6 +51,9 @@ For Milestone 4, use a funded **testnet-only** ECDSA account and deploy a new ve
 | `BAJILLION_HCS_TOPIC_ID` and `BAJILLION_HCS_OPERATOR_ID` | Optional Testnet HCS topic and payer account IDs in `0.0.x` form; omit the topic to disable auditing |
 | `BAJILLION_HCS_KEY` | Optional ECDSA key for the payer and topic submit key, supplied in memory; defaults to `BAJILLION_EVM_KEY` |
 | `BAJILLION_VALIDATOR_KEYS` | Optional three distinct comma-separated 32-byte ECDSA private keys, supplied in memory. Register the corresponding addresses on a 2-of-3 verifier before enabling. Omit for operator mode. |
+| `BAJILLION_VALIDATOR_URLS`, `BAJILLION_VALIDATOR_ADDRESSES` | Optional remote mode: three corresponding HTTP(S) URLs and on-chain validator addresses. Mutually exclusive with local validator keys. |
+
+For each remote validator, set `BAJILLION_VALIDATOR_KEY` (only that validator's key), `BAJILLION_VALIDATOR_CONTEXT` (path to its trusted clearing-context JSON), and `BAJILLION_RPC_URL`, then run `cargo run -p payments-gateway --bin payments-validator`. Use `BAJILLION_VALIDATOR_BIND` to select its listener. The local harness copies the context from `/api/da/context`; for separately administered processes, verify and distribute this configuration out of band rather than trusting the gateway on every request.
 
 Run `cargo run -p payments-gateway` and open port 3000 locally. The operator controls are loopback-only demo endpoints, not production authentication. If calling the control POST endpoints directly, send `X-Bajillion-Control: 1`; the dashboard sets it automatically.
 

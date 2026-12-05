@@ -55,6 +55,8 @@ pub enum Event {
     },
     Validated {
         manifest: Manifest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        da_hash: Option<Hash>,
     },
     AuditPrepared {
         epoch: u64,
