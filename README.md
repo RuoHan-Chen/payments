@@ -7,7 +7,11 @@
 | **Before the hackathon — `ab721604`** | Six-crate Rust benchmark workspace and local Commonware clearing experiments. The [operator report](docs/operator-report.md) measured **72,976 approvals/s** and **58,562 payments/s through final close** at 4 lanes / 2 validators. These are local benchmark numbers, not gateway, HTTP, or Hedera throughput. |
 | **Built for the hackathon** | MIT [license](LICENSE); `Prepared::signed_request()`; [BajillionEscrow](contracts/src/BajillionEscrow.sol), [OperatorVerifier](contracts/src/OperatorVerifier.sol), and [IValidityVerifier](contracts/src/IValidityVerifier.sol); [gateway](crates/payments-gateway) with x402 v2 `batch-settlement` and the custom `bajillion-v1` binding, Commonware `Receipt::issue` / `Receipt::verify`, durable journal and idempotent retries, `EvmMerkleSettlement` with Hedera tinybar ↔ weibar conversion, and the zero-build-step Live Crawl Matrix dashboard. |
 
-**Trust model.** The operator manages the pool, validates the close locally, and can authorize the on-chain root. A receipt verifies cumulative acceptance, not that a payout has happened. The contract checks claims against the committed root. This uses the standard x402 v2 HTTP transport, **not** Hedera's official `exact` binding or a stock facilitator. Milestone 2 adds an optional independently ordered HCS audit log. HCS timestamps the operator's published roots; it does not verify payment validity or authorize escrow payouts. Milestone 3's proposed `CommitteeVerifier` and `challenge()` path are not implemented.
+**Trust model.** The operator manages the pool. By default, it validates the close locally and authorizes the on-chain root. A receipt verifies cumulative acceptance, not that a payout has happened. The contract checks claims against the committed root. This uses the standard x402 v2 HTTP transport, **not** Hedera's official `exact` binding or a stock facilitator. Milestone 2 adds an optional independently ordered HCS audit log. HCS timestamps the published roots; it does not verify payment validity or authorize escrow payouts.
+
+**Milestone 3: committee and omission challenges.** [CommitteeVerifier](contracts/src/CommitteeVerifier.sol) requires at least two of three configured validators to sign the exact close, binding the signature to the chain and escrow. Three workers independently run Commonware close checks and rebuild the manifest before signing; the gateway journals their evidence before settlement and reuses it on retry. In the demo they run in one process against the same journal, and the escrow owner can still replace the verifier. This demonstrates quorum enforcement, not independent administration or trustless settlement.
+
+The dashboard's **Simulate Omission Challenge** uses a real paid receipt to verify an opening against a deliberately incorrect matrix. It does not submit a transaction or change the live epoch. The updated escrow supports a permanent halt by the owner or a committee attestation to a challenge hash, without blocking claims against existing roots. Solidity verifies the attestation, not the Commonware proof itself. The existing Testnet escrow supports swapping its verifier but predates the halt function; halting is exercised locally.
 
 ### Quickstart: local Anvil
 
@@ -33,6 +37,7 @@ Use a funded **testnet-only** ECDSA account and deploy `OperatorVerifier` with i
 | `BAJILLION_JOURNAL` | A persistent path dedicated to this escrow and registry; keep the same keys, namespace, and publisher addresses on restart |
 | `BAJILLION_HCS_TOPIC_ID` and `BAJILLION_HCS_OPERATOR_ID` | Optional Testnet HCS topic and payer account IDs in `0.0.x` form; omit the topic to disable auditing |
 | `BAJILLION_HCS_KEY` | Optional ECDSA key for the payer and topic submit key, supplied in memory; defaults to `BAJILLION_EVM_KEY` |
+| `BAJILLION_VALIDATOR_KEYS` | Optional three distinct comma-separated 32-byte ECDSA private keys, supplied in memory. Register the corresponding addresses on a 2-of-3 verifier before enabling. Omit for operator mode. |
 
 Run `cargo run -p payments-gateway` and open port 3000 locally. The operator controls are loopback-only demo endpoints, not production authentication. If calling the control POST endpoints directly, send `X-Bajillion-Control: 1`; the dashboard sets it automatically.
 
@@ -49,16 +54,20 @@ For HCS, run `npm ci --prefix scripts --ignore-scripts` once with Node 24 and la
 | Single publisher claim | City Desk received 50 tinybars at its previously unfunded EVM address | [HashScan](https://hashscan.io/testnet/transaction/0x2bf4c7bfb389d6e72c4724715b54e12cc0683f2aa852a20597fe88fd68f21c2b) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x2bf4c7bfb389d6e72c4724715b54e12cc0683f2aa852a20597fe88fd68f21c2b) |
 | Epoch 2 HCS audit | Topic `0.0.11751475`, sequence #1; both roots match the Epoch 2 close | [HashScan topic](https://hashscan.io/testnet/topic/0.0.11751475) · [HashScan message transaction](https://hashscan.io/testnet/transaction/0.0.11751051-1796503036-807115485) · [Mirror Node message](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11751475/messages/1) |
 | Epoch 2 EVM close | 5 signed crawls, 60 tinybars reserved; receipt status `0x1` | [HashScan](https://hashscan.io/testnet/transaction/0x341127ad8a343808f7a42fc2d15ee80055ffd0eebe44474ad9781efa7a3533b7) · [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x341127ad8a343808f7a42fc2d15ee80055ffd0eebe44474ad9781efa7a3533b7) |
+| Deploy 2-of-3 committee verifier | `0x772586512C012cB465d81d6D2c1036696615e0d2` | [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0xe19584a9e04cda726a82859b60cc5aad5a851dccb635486784faf3dca91d5a8f) |
+| Swap verifier on the existing escrow | `setVerifier` succeeded without redeploying escrow | [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x792ad1bbfa4534f914e2515423a669ef54418f3cf9fca8f2aa0d1d1773b4ff08) |
+| Epoch 3 HCS audit | Topic `0.0.11751475`, sequence #2; both roots match the Epoch 3 close | [Mirror Node message](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11751475/messages/2) |
+| Epoch 3 committee EVM close | 3 signatures satisfied the 2-of-3 threshold; 5 crawls, 60 tinybars reserved; receipt status `0x1` | [Mirror Node](https://testnet.mirrornode.hedera.com/api/v1/contracts/results/0x3a09b5688e8aa07dbf499f8bd496bb36c14ab03f76b5359896d966c47e05b7e4) |
 
 Hashio receipts and Mirror Node results verify the transactions; HashScan returned HTTP 404 in the deployment environment. The remaining four claims (250 tinybars total) are still reserved in the escrow. Hashio rejected the batch because the transaction signer did not have enough HBAR to cover gas for four new recipients. The signer needs gas funding separately from the publisher funds already in escrow.
 
 ### 2–4 minute demo script
 
-1. **0:00–0:30** — Show the network, funded escrow, epoch 1, and the trusted-operator badge.
+1. **0:00–0:30** — Show the network, funded escrow, and verifier badge.
 2. **0:30–1:10** — Pick an agent, publisher, and page. Run a single crawl and open the 402 challenge, signed retry, and 200 receipt/acknowledgement in the inspector.
 3. **1:10–2:00** — Run 50 crawls and show repeated requests accumulating in the same matrix cells, along with local preconfirmation latency.
 4. **2:00–3:00** — Close the epoch. Compare per-page payments to one Merkle close (excluding claim transactions). On Testnet with HCS enabled, show the separate consensus message and compare its roots with the EVM close. Open a proof and claim one publisher; show the batch claim if the signer has enough gas.
-5. **3:00–3:30** — Recap the trusted-operator model and distinguish the local reference benchmark from the live gateway metrics.
+5. **3:00–3:30** — Open Epoch 3's validator evidence and run **Simulate Omission Challenge**. Explain the committee and escrow owner's remaining trust assumptions, and distinguish the local reference benchmark from live gateway metrics.
 
 **AI assistance disclosure:** Devin (AI software engineering) assisted with design research, implementation, tests, and documentation for the hackathon gateway. The original benchmark and its reported numbers are credited separately above.
 

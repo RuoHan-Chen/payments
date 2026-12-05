@@ -3,6 +3,10 @@ pragma solidity ^0.8.28;
 
 import {IValidityVerifier} from "./IValidityVerifier.sol";
 
+interface IChallengeVerifier {
+    function verifyChallenge(uint64 epoch, bytes32 proofHash, bytes calldata verifierProof) external view returns (bool);
+}
+
 contract BajillionEscrow {
     error NotOwner();
     error InvalidVerifier();
@@ -18,11 +22,14 @@ contract BajillionEscrow {
     error InvalidPublisher();
     error PayoutFailed();
     error LengthMismatch();
+    error Halted();
+    error InvalidChallenge();
 
     event Deposited(address indexed depositor, uint256 amount);
     event VerifierUpdated(address indexed verifier);
     event EpochClosed(uint64 indexed epoch, bytes32 claimRoot, bytes32 matrixRoot, uint256 totalPayout);
     event PayoutClaimed(uint64 indexed epoch, address indexed publisher, uint256 amount);
+    event EscrowHalted(uint64 indexed epoch, bytes32 indexed proofHash);
 
     address public immutable owner;
     IValidityVerifier public verifier;
@@ -33,6 +40,9 @@ contract BajillionEscrow {
     mapping(uint64 => bytes32) public epochMatrixRoots;
     mapping(uint64 => uint256) public epochRemaining;
     mapping(uint64 => mapping(address => bool)) public claimed;
+    bool public halted;
+    bytes32 public haltProofHash;
+    uint64 public haltedAtEpoch;
 
     constructor(address initialVerifier) {
         owner = msg.sender;
@@ -61,6 +71,7 @@ contract BajillionEscrow {
         uint256 totalPayout,
         bytes calldata verifierProof
     ) external {
+        if (halted) revert Halted();
         if (uint256(epoch) != uint256(lastEpoch) + 1) revert InvalidEpoch();
         if (claimRoot == bytes32(0)) revert InvalidClaimRoot();
         if (totalPayout == 0) revert ZeroAmount();
@@ -75,6 +86,24 @@ contract BajillionEscrow {
         epochMatrixRoots[epoch] = matrixRoot;
         epochRemaining[epoch] = totalPayout;
         emit EpochClosed(epoch, claimRoot, matrixRoot, totalPayout);
+    }
+
+    function haltWithChallenge(uint64 epoch, bytes32 proofHash, bytes calldata verifierProof) external {
+        if (halted) revert Halted();
+        if (epoch == 0 || epoch > lastEpoch || proofHash == bytes32(0)) revert InvalidChallenge();
+        if (msg.sender != owner) {
+            try IChallengeVerifier(address(verifier)).verifyChallenge(epoch, proofHash, verifierProof) returns (
+                bool authorized
+            ) {
+                if (!authorized) revert InvalidChallenge();
+            } catch {
+                revert InvalidChallenge();
+            }
+        }
+        halted = true;
+        haltProofHash = proofHash;
+        haltedAtEpoch = epoch;
+        emit EscrowHalted(epoch, proofHash);
     }
 
     function claim(uint64 epoch, address payable publisher, uint256 amount, bytes32[] calldata proof) external {

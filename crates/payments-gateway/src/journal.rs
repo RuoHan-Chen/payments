@@ -1,5 +1,6 @@
 use crate::{
     audit::{AuditAttempt, AuditRecord},
+    committee::CommitteeAttestation,
     registry::Registry,
     x402::Requirements,
     Address, Error, Hash, Manifest, Result,
@@ -62,6 +63,10 @@ pub enum Event {
     Audited {
         epoch: u64,
         record: AuditRecord,
+    },
+    CommitteeAttested {
+        epoch: u64,
+        attestation: CommitteeAttestation,
     },
     Submitted {
         epoch: u64,

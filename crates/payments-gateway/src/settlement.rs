@@ -65,7 +65,7 @@ pub(crate) type Claims = BTreeMap<(u64, Address), String>;
 
 #[async_trait]
 pub trait SettlementAdapter: Send + Sync {
-    async fn publish_close(&self, manifest: &Manifest) -> Result<String>;
+    async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String>;
     async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String>;
     async fn claim_batch(&self, epoch: u64, payouts: &[Payout]) -> Result<String>;
     async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>>;
@@ -129,7 +129,7 @@ impl SettlementAdapter for MockSettlementAdapter {
         true
     }
 
-    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
+    async fn publish_close(&self, manifest: &Manifest, _: &[u8]) -> Result<String> {
         let mut chain = self.chain.lock().unwrap();
         if manifest.epoch != chain.closes.len() as u64 + 1 || manifest.total_payout == 0 {
             return Err(Error::Conflict("invalid mock epoch or payout"));
@@ -400,22 +400,21 @@ impl EvmMerkleSettlement {
 
 #[async_trait]
 impl SettlementAdapter for EvmMerkleSettlement {
-    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
-        self.send(
-            calldata(
-                "closeEpoch(uint64,bytes32,bytes32,uint256,bytes)",
-                &[
-                    word(manifest.epoch),
-                    manifest.claim_root,
-                    manifest.matrix_root,
-                    wide(manifest.total_payout),
-                    word(160),
-                    word(0),
-                ],
-            ),
-            0,
-        )
-        .await
+    async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        let mut data = calldata(
+            "closeEpoch(uint64,bytes32,bytes32,uint256,bytes)",
+            &[
+                word(manifest.epoch),
+                manifest.claim_root,
+                manifest.matrix_root,
+                wide(manifest.total_payout),
+                word(160),
+                word(verifier_proof.len() as u64),
+            ],
+        );
+        data.extend(verifier_proof);
+        data.resize(data.len() + (32 - verifier_proof.len() % 32) % 32, 0);
+        self.send(data, 0).await
     }
 
     async fn claim_payout(&self, epoch: u64, p: &Payout) -> Result<String> {
@@ -534,15 +533,15 @@ fn quantity(value: &Value) -> Result<u128> {
         .and_then(|s| u128::from_str_radix(s, 16).ok())
         .ok_or_else(|| Error::Settlement("invalid RPC quantity".into()))
 }
-fn word(value: u64) -> Hash {
+pub(crate) fn word(value: u64) -> Hash {
     wide(u128::from(value))
 }
-fn wide(value: u128) -> Hash {
+pub(crate) fn wide(value: u128) -> Hash {
     let mut word = [0; 32];
     word[16..].copy_from_slice(&value.to_be_bytes());
     word
 }
-fn address_word(address: Address) -> Hash {
+pub(crate) fn address_word(address: Address) -> Hash {
     let mut word = [0; 32];
     word[12..].copy_from_slice(&address);
     word

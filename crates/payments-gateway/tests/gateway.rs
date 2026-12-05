@@ -5,6 +5,7 @@ use payments_client::{Map, Namespace, SignedRequest};
 use payments_commonware::approval::SenderState;
 use payments_gateway::{
     audit::{AuditAttempt, AuditRecord, AuditSink},
+    committee::ValidatorCommittee,
     coordinator::{Coordinator, PaymentReceipt},
     display_hex,
     http::{router, App},
@@ -665,8 +666,8 @@ impl ControlledBalance {
 
 #[async_trait]
 impl SettlementAdapter for ControlledBalance {
-    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
-        self.mock.publish_close(manifest).await
+    async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        self.mock.publish_close(manifest, verifier_proof).await
     }
 
     async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String> {
@@ -850,14 +851,14 @@ async fn deploy(
     from: &str,
     output: &Path,
     contract: &str,
-    constructor: Address,
+    constructor: &str,
 ) -> Address {
     let artifact: Value = serde_json::from_slice(
         &std::fs::read(output.join(format!("{contract}.sol/{contract}.json"))).unwrap(),
     )
     .unwrap();
     let code = artifact["bytecode"]["object"].as_str().unwrap();
-    let data = format!("{code}{:0>64}", hex::encode(constructor));
+    let data = format!("{code}{constructor}");
     let hash = rpc(
         client,
         url,
@@ -949,12 +950,20 @@ async fn anvil_publish_and_claim() {
         deployer,
         &out,
         "OperatorVerifier",
-        evm_operator,
+        &format!("{:0>64}", hex::encode(evm_operator)),
     )
     .await;
-    let escrow = deploy(&client, &url, deployer, &out, "BajillionEscrow", verifier).await;
+    let escrow = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "BajillionEscrow",
+        &format!("{:0>64}", hex::encode(verifier)),
+    )
+    .await;
     let settlement = Arc::new(
-        EvmMerkleSettlement::connect(url, NetworkInfo::new(31337, escrow), signing_key)
+        EvmMerkleSettlement::connect(url.clone(), NetworkInfo::new(31337, escrow), signing_key)
             .await
             .unwrap(),
     );
@@ -1072,4 +1081,185 @@ async fn anvil_publish_and_claim() {
         .unwrap_err();
     assert!(duplicate.to_string().contains("reverted"), "{duplicate}");
     app.abort();
+    let _ = app.await;
+
+    let committee = ValidatorCommittee::new([[31; 32], [32; 32], [33; 32]]).unwrap();
+    let addresses = committee.addresses();
+    let constructor = format!(
+        "{:064x}{:064x}{:064x}{}",
+        64,
+        2,
+        3,
+        addresses
+            .iter()
+            .map(|a| format!("{:0>64}", &a[2..]))
+            .collect::<String>()
+    );
+    let verifier = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "CommitteeVerifier",
+        &constructor,
+    )
+    .await;
+    let swap = format!("{:0>64}", hex::encode(verifier));
+    anvil_control(
+        &client,
+        &url,
+        deployer,
+        escrow,
+        "setVerifier(address)",
+        &swap,
+    )
+    .await;
+    let (origin, app) =
+        serve(coordinator(&path, settlement.clone()).with_committee(committee)).await;
+    let control = |path: &str| {
+        client
+            .post(format!("{origin}{path}"))
+            .header("X-Bajillion-Control", "1")
+    };
+    assert!(control("/api/simulate")
+        .json(&json!({"requests":5}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert_eq!(
+        client
+            .post(format!("{origin}/api/challenge/simulate"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let omission: Value = control("/api/challenge/simulate")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(omission["opening_verified"], true);
+    assert_eq!(omission["epoch"], 2);
+    assert_eq!(omission["challenge_verified"], true);
+    assert_eq!(omission["would_halt_escrow"], true);
+    assert_eq!(omission["closed_amount"], "0");
+    assert!(
+        omission["receipt_amount"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+    assert!(settlement.query_epoch_root(2).await.unwrap().is_none());
+    let close: Value = control("/api/epochs/close")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(close["status"], "ROOT_COMMITTED");
+    assert_eq!(close["epoch"], 2);
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["verifier_mode"], "committee-2-of-3");
+    assert_eq!(
+        state["history"][1]["committee"]["signers"],
+        json!(addresses)
+    );
+    assert_eq!(state["history"][1]["committee"]["threshold"], 2);
+    let replay_path = temp.path().join("committee-replay.jsonl");
+    std::fs::copy(&path, &replay_path).unwrap();
+    let restarted = coordinator(&replay_path, settlement.clone());
+    assert_eq!(
+        restarted.state()["history"][1]["committee"],
+        state["history"][1]["committee"]
+    );
+    let claim = control("/api/epochs/2/claim")
+        .json(&json!({"publisherId":PUBLISHERS[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let halt = format!(
+        "{:064x}{}{:064x}{:064x}",
+        2,
+        &omission["proof_hash"].as_str().unwrap()[2..],
+        96,
+        0
+    );
+    anvil_control(
+        &client,
+        &url,
+        deployer,
+        escrow,
+        "haltWithChallenge(uint64,bytes32,bytes)",
+        &halt,
+    )
+    .await;
+    assert!(control("/api/simulate")
+        .json(&json!({"requests":5}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let blocked = control("/api/epochs/close").send().await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::BAD_GATEWAY);
+    assert!(blocked.text().await.unwrap().contains("reverted"));
+    assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
+    assert_eq!(
+        control("/api/epochs/2/claim-batch")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    app.abort();
+}
+
+async fn anvil_control(
+    client: &Client,
+    url: &str,
+    from: &str,
+    to: Address,
+    signature: &str,
+    args: &str,
+) {
+    let selector = keccak(signature.as_bytes());
+    let data = format!("0x{}{args}", hex::encode(&selector[..4]));
+    let hash = rpc(
+        client,
+        url,
+        "eth_sendTransaction",
+        json!([{"from":from,"to":display_hex(&to),"data":data,"gas":"0x50000"}]),
+    )
+    .await;
+    for _ in 0..80 {
+        let receipt = rpc(client, url, "eth_getTransactionReceipt", json!([hash])).await;
+        if !receipt.is_null() {
+            assert_eq!(receipt["status"], "0x1", "{signature}: {receipt}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{signature} receipt not available: {hash}");
 }

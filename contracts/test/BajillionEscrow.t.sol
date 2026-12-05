@@ -46,6 +46,26 @@ contract BajillionEscrowTest {
         escrow.deposit();
     }
 
+    function testOwnerHaltAllowsBatchClaims() public {
+        escrow.deposit{value: TOTAL}();
+        _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        bytes32 proofHash = keccak256("omission");
+        vm.prank(OWNER);
+        escrow.haltWithChallenge(1, proofHash, "");
+        require(escrow.halted() && escrow.haltProofHash() == proofHash);
+        vm.expectRevert(BajillionEscrow.Halted.selector);
+        escrow.closeEpoch(2, _leaf(BOB, SECOND), MATRIX, SECOND, "");
+        address payable[] memory publishers = new address payable[](1);
+        publishers[0] = ALICE;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = AMOUNT;
+        bytes32[][] memory proofs = new bytes32[][](1);
+        proofs[0] = new bytes32[](0);
+        uint256 before = ALICE.balance;
+        escrow.claimBatch(1, publishers, amounts, proofs);
+        require(ALICE.balance == before + AMOUNT);
+    }
+
     function testCloseEpochStoresRootsAndReservesFunds() public {
         escrow.deposit{value: TOTAL}();
         bytes32 root = _leaf(ALICE, AMOUNT);
