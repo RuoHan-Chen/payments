@@ -1,6 +1,6 @@
 # Micropayment Settlement Strategies: Results Report
 
-Status: all measurements below are **Linux cloud-agent smoke results** (Intel Xeon, 8 logical CPUs, 31.3 GiB RAM, Ubuntu 22.04, rustc 1.95.0, release build). By the owner's decision of 2026-11-29 these are the study's results; an Apple M4 rerun is optional, and its commands are in [Reproducing on the M4](#reproducing-on-the-m4). The directory name `results/linux-smoke` is kept from before that decision.
+Status: all measurements below are **Linux cloud-agent VM measurements** (Intel Xeon, 8 logical CPUs, 31.3 GiB RAM, Ubuntu 22.04, rustc 1.95.0, release build). By the owner's decision of 2026-11-29 these are the study's results; an Apple M4 rerun is optional, and its commands are in [Reproducing on the M4](#reproducing-on-the-m4). The directory name `results/linux-smoke` is kept from before that decision.
 
 Every number in the measured tables carries a claim id. `report/linux-smoke/claims.csv` maps each id to its scenario file, bench configuration, raw result file, record filter, commit and hardware. `scripts/build_report.py` regenerates the tables, figures and claim map from the raw records.
 
