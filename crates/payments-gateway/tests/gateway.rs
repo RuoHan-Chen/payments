@@ -582,24 +582,43 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
 
     const GZIP_BODY: &str =
         "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
+    const TEST_CONTROL: &str = "fixture_token_for_operator_swarm_01";
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mapping = format!("city-desk=http://{}/api/v1", upstream.local_addr().unwrap());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (upstream_entered, upstream_release) = (entered.clone(), release.clone());
     let upstream_task = tokio::spawn(async move {
-        let handler = |OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
-            assert!(!headers.contains_key(x402::SIGNATURE));
-            assert!(!headers.contains_key("cookie"));
-            assert!(!headers.contains_key("authorization"));
-            assert_eq!(headers["accept-encoding"], "identity");
-            let mut response_headers = HeaderMap::new();
-            response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-            response_headers.insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
-            let body = if uri == "/api/v1/news/today?edition=one" {
-                response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-                hex::decode(GZIP_BODY).unwrap()
-            } else {
-                uri.to_string().into_bytes()
-            };
-            (StatusCode::CREATED, response_headers, body)
+        let handler = move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+            let (entered, release) = (upstream_entered.clone(), upstream_release.clone());
+            async move {
+                if uri.path() == "/api/v1/slow" {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                assert!(!headers.contains_key(x402::SIGNATURE));
+                assert!(!headers.contains_key("cookie"));
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(headers["accept-encoding"], "identity");
+                let mut response_headers = HeaderMap::new();
+                response_headers
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                response_headers
+                    .insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
+                let body = if uri == "/api/v1/news/today?edition=one" {
+                    response_headers
+                        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    hex::decode(GZIP_BODY).unwrap()
+                } else {
+                    uri.to_string().into_bytes()
+                };
+                let status = match uri.path() {
+                    "/api/v1/missing" => StatusCode::NOT_FOUND,
+                    "/api/v1/unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::CREATED,
+                };
+                (status, response_headers, body)
+            }
         };
         axum::serve(upstream, Router::new().route("/{*page}", get(handler)))
             .await
@@ -621,6 +640,8 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         BTreeMap::from([("agent".into(), agent())]),
         NAMESPACE,
     )
+    .unwrap()
+    .with_control_token(TEST_CONTROL)
     .unwrap()
     .with_upstreams(mapping);
     let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
@@ -679,6 +700,58 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .unwrap();
     assert_eq!(trace["receiptVerified"], true);
     assert_eq!(trace["receipt"]["cumulativeAmount"], "20");
+    assert_eq!(trace["publisherStatus"], 201);
+    for (page, status, cumulative) in [("missing", 404, "30"), ("unavailable", 503, "40")] {
+        let trace: Value = client
+            .post(format!("{origin}/api/crawl"))
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":page}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trace["publisherStatus"], status);
+        assert_eq!(trace["receiptVerified"], true);
+        assert_eq!(trace["paymentResponse"]["success"], true);
+        assert_eq!(trace["receipt"]["cumulativeAmount"], cumulative);
+        assert!(trace["articlePreview"].is_null());
+    }
+    let slow_crawl = tokio::spawn({
+        let client = client.clone();
+        let origin = origin.clone();
+        async move {
+            client
+                .post(format!("{origin}/api/crawl"))
+                .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"slow"}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    let swarm: Value = client
+        .post(format!("{origin}/api/simulate"))
+        .header("X-Bajillion-Control", TEST_CONTROL)
+        .json(&json!({"requests":1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(swarm["paid"], 1);
+    assert!(!slow_crawl.is_finished());
+    release.notify_one();
+    slow_crawl.await.unwrap();
     gateway.abort();
     upstream_task.abort();
 }
@@ -1192,8 +1265,9 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
     assert_eq!(settlement["last_close_ms"], state["history"][0]["close_ms"]);
     assert_eq!(
         settlement["last_claim_ms"],
-        state["history"][0]["payouts"][0]["claim_ms"]
+        settlement["last_batch_claim_ms"]
     );
+    assert!(state["history"][0]["payouts"][0]["claim_ms"].is_null());
     app.abort();
 }
 
@@ -1919,11 +1993,9 @@ async fn public_controls_require_token_and_crawls_advertise_https() {
     let client = Client::new();
     let paid_route = format!("{origin}/api/crawl");
     let body = json!({"agentId":"agent","publisherId":"city-desk","page":"today"});
-    for denied in ["1", "incorrect"] {
+    for action in ["/api/simulate", "/api/epochs/close"] {
         let response = client
-            .post(&paid_route)
-            .header("X-Bajillion-Control", denied)
-            .json(&body)
+            .post(format!("{origin}{action}"))
             .send()
             .await
             .unwrap();
@@ -1931,7 +2003,6 @@ async fn public_controls_require_token_and_crawls_advertise_https() {
     }
     let paid: Value = client
         .post(&paid_route)
-        .header("X-Bajillion-Control", token)
         .json(&body)
         .send()
         .await
@@ -1942,6 +2013,10 @@ async fn public_controls_require_token_and_crawls_advertise_https() {
         .await
         .unwrap();
     assert_eq!(paid["receiptVerified"], true);
+    assert!(paid["approvalMs"].as_f64().is_some());
+    assert!(paid["articlePreview"]
+        .as_str()
+        .is_some_and(|p| p.contains("river line")));
     assert_eq!(
         paid["paymentRequired"]["resource"]["url"],
         "https://gateway.example/crawl/city-desk/today"
@@ -1959,6 +2034,63 @@ async fn public_controls_require_token_and_crawls_advertise_https() {
         .unwrap();
     assert_eq!(close["status"], "ROOT_COMMITTED");
     server.abort();
+}
+
+#[tokio::test]
+async fn state_observes_and_persists_claims_made_outside_the_gateway() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.jsonl");
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&path, mock.clone())).await;
+    let client = Client::new();
+    client
+        .post(format!("{origin}/api/crawl"))
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", "1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let manifest = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            match serde_json::from_str::<payments_gateway::journal::Event>(line).unwrap() {
+                payments_gateway::journal::Event::Validated { manifest, .. } => Some(manifest),
+                _ => None,
+            }
+        })
+        .unwrap();
+    let tx = mock.claim_payout(1, &manifest.payouts[0]).await.unwrap();
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paid = &state["history"][0]["payouts"][0];
+    assert_eq!(paid["status"], "PAID");
+    assert_eq!(paid["txHash"], tx);
+    assert!(paid["claim_ms"].is_null());
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"event\":\"PAID\""));
+    app.abort();
 }
 
 #[tokio::test]

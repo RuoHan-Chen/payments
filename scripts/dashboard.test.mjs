@@ -4,6 +4,54 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../crates/payments-gateway/static/index.html', import.meta.url), 'utf8');
+const landing = readFileSync(new URL('../crates/payments-gateway/static/landing.html', import.meta.url), 'utf8');
+const explorer = readFileSync(new URL('../crates/payments-gateway/static/explorer.js', import.meta.url), 'utf8');
+
+test('evidence links use the configured explorer and never send mock IDs to HashScan', () => {
+  const {evidenceUrl, evidenceNode} = runInNewContext(explorer + '\n({evidenceUrl, evidenceNode})', {
+    URL, document: {createElement: tag => ({tag})},
+  });
+  const evm = {chain_id:296, settlement_mode:'evm', hashscan_base_url:'https://example.org/preview/'};
+  const mock = {chain_id:31337, settlement_mode:'mock', hashscan_base_url:null};
+  const address = '0x' + 'a'.repeat(40);
+  const hash = '0x' + 'b'.repeat(64);
+  assert.equal(evidenceUrl(evm, 'contract', address), 'https://example.org/preview/contract/' + address);
+  assert.equal(evidenceUrl(evm, 'account', address), 'https://example.org/preview/account/' + address);
+  assert.equal(evidenceUrl(evm, 'transaction', hash), 'https://example.org/preview/transaction/' + hash);
+  assert.equal(evidenceUrl(evm, 'transaction', '0.0.123@1234.5678'), 'https://example.org/preview/transaction/0.0.123-1234-5678');
+  assert.equal(evidenceUrl(evm, 'topic', '0.0.123'), 'https://example.org/preview/topic/0.0.123');
+  assert.equal(evidenceUrl(mock, 'da', hash), '/api/da/by-hash/' + hash);
+  assert.equal(evidenceUrl({...evm, hashscan_base_url:null}, 'contract', address), 'https://hashscan.io/testnet/contract/' + address);
+  assert.equal(evidenceUrl({...evm, chain_id:31337, hashscan_base_url:null}, 'account', address), null);
+  const placeholder = '0x' + '0'.repeat(39) + '1';
+  assert.equal(evidenceUrl(mock, 'contract', placeholder), null);
+  assert.equal(evidenceUrl({...mock, hashscan_base_url:evm.hashscan_base_url}, 'contract', placeholder), null);
+  assert.equal(evidenceUrl(mock, 'transaction', hash), null);
+  assert.equal(evidenceUrl({...evm, hashscan_base_url:'javascript:alert(1)'}, 'contract', address), null);
+  assert.equal(evidenceUrl(evm, 'transaction', hash+'/invalid'), null);
+  assert.equal(evidenceNode(mock, 'contract', placeholder).tag, 'code');
+  const link = evidenceNode(evm, 'contract', address, {short:true});
+  assert.equal(link.tag, 'a');
+  assert.equal(link.href, 'https://example.org/preview/contract/' + address);
+  assert.equal(link.target, '_blank');
+  assert.equal(link.rel, 'noopener noreferrer');
+  assert.equal(link.title, address);
+  assert.equal(link.textContent, '0xaaaaaaaa…aaaaaa');
+});
+
+test('public crawl selects an agent that can afford the selected publisher', () => {
+  const select = runInNewContext(landing.match(/^function fundedAgent[\s\S]*?^\}/m)[0] + '\nfundedAgent');
+  const publishers = [{id: 'city-desk', priceTinybars: '20'}];
+  const agents = [
+    {id: 'small-budget', remainingTinybars: '19', payerEscrow: {balance: 100, forcedAt: 0}},
+    {id: 'no-escrow', remainingTinybars: '100'},
+    {id: 'underfunded', remainingTinybars: '100', payerEscrow: {balance: 19, forcedAt: 0}},
+    {id: 'exiting', remainingTinybars: '100', payerEscrow: {balance: 100, forcedAt: 1}},
+    {id: 'funded', remainingTinybars: '20', payerEscrow: {balance: 20, forcedAt: 0}},
+  ];
+  assert.equal(select({publishers, agents, settlement_mode:'evm'}, 'city-desk').id, 'funded');
+  assert.equal(select({publishers, agents, settlement_mode:'mock'}, 'city-desk').id, 'no-escrow');
+});
 const canExecuteForced = runInNewContext(html.match(/^function canExecuteForced[^\n]+/m)[0] + '\ncanExecuteForced');
 
 test('zero-balance forced requests can be cleared at the deadline or on halt', () => {
@@ -36,9 +84,11 @@ test('idle Anvil enables forced exit and invalidates the render cache at the wal
 
 test('tab hashes select known views without accepting inherited names', () => {
   const tabForHash = runInNewContext(html.match(/^const tabs=\{[\s\S]*?^function tabForHash[^\n]+/m)[0] + '\ntabForHash');
-  assert.equal(tabForHash('#publishers'), 'publishers');
-  for (const hash of ['', '#missing', '#constructor', '#__proto__']) {
-    assert.equal(tabForHash(hash), 'overview');
+  const tabs = [...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(tabs, ['console', 'receipts', 'publishers', 'settlement']);
+  for (const tab of tabs) assert.equal(tabForHash('#' + tab), tab);
+  for (const hash of ['', '#missing', '#constructor', '#__proto__', '#analytics']) {
+    assert.equal(tabForHash(hash), 'console');
   }
 });
 

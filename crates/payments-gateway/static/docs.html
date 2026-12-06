@@ -3,24 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Quickstart | Bajillion gateway</title>
+<title>Developer docs | Paygent</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--subtle:#f6f8fa;--border:#e3e8ee;--text:#3c4257;--heading:#1a1f36;--muted:#697386;--link:#3a5ccc;--code-bg:#1b2333;--code-head:#232d40;--code-text:#e6ebf1;--inline:#f0f3f7;--ok:#127a4f;--ok-bg:#e8f5ee}
-@media(prefers-color-scheme:dark){:root{--bg:#0f141c;--subtle:#151c26;--border:#253042;--text:#c1c9d6;--heading:#f1f4f8;--muted:#8b96a8;--link:#8fa8ff;--code-bg:#0a0e14;--code-head:#131a24;--inline:#1c2533;--ok:#5fd39a;--ok-bg:#12291f}}
+:root{color-scheme:light;--bg:#ffffff;--subtle:#f8fafc;--surface:#f8fafc;--border:#e2e8f0;--text:#475569;--heading:#0f172a;--muted:#64748b;--link:#1d4ed8;--accent:#2563eb;--cyan:#0ea5e9;--ok:#047857;--ok-bg:#ecfdf5 ;--code-bg:#f8fafc;--code-head:#ffffff;--code-text:#0f172a;--inline:#eff6ff}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,Inter,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--link);text-decoration:none;overflow-wrap:anywhere}a:hover{text-decoration:underline}
+.evidence-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
 a:focus-visible,button:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:3px}
-code,pre{font:13px/1.55 ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+code,pre{font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
 :not(pre)>code{background:var(--inline);padding:1px 5px;border-radius:4px;font-size:12.5px;color:var(--heading)}
-.topbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;border-bottom:1px solid var(--border);background:var(--bg)}
-.brand{font-weight:600;color:var(--heading);white-space:nowrap}.brand span{color:var(--muted);font-weight:400}
-.topbar nav{display:flex;gap:20px;font-size:14px}.topbar nav a{color:var(--muted);padding:17px 0;border-bottom:2px solid transparent}.topbar nav a:hover{color:var(--heading);text-decoration:none}.topbar nav a[aria-current]{color:var(--heading);border-bottom-color:var(--heading)}
+.topbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;border-bottom:1px solid var(--border);background:rgba(255,255,255,.88);backdrop-filter:blur(12px)}
+.brand{display:inline-flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:-.035em;color:var(--heading);white-space:nowrap}
+.brand svg{width:21px;height:21px;color:var(--link)}
+.topbar nav{display:flex;gap:20px;font-size:14px}.topbar nav a{color:var(--muted);padding:17px 0;border-bottom:2px solid transparent}.topbar nav a:hover{color:var(--heading);text-decoration:none}.topbar nav a[aria-current]{color:var(--link);border-bottom-color:var(--accent)}
 .layout{display:grid;grid-template-columns:220px minmax(0,1fr);max-width:1120px;margin:0 auto}
 aside{position:sticky;top:56px;align-self:start;padding:32px 16px 32px 24px;font-size:14px}
 aside p{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--heading)}aside ol{list-style:none;margin:0;padding:0}aside li a{display:block;padding:4px 10px;margin-left:-10px;color:var(--muted);border-radius:5px}aside li a:hover{background:var(--subtle);color:var(--heading);text-decoration:none}
 main{padding:40px 32px 96px;max-width:760px;min-width:0}
-h1,h2,h3{color:var(--heading);margin:0;font-weight:600}h1{font-size:28px;line-height:1.25;letter-spacing:-.01em}h2{font-size:20px;margin-top:48px;padding-top:8px;scroll-margin-top:72px}h3{font-size:15px;margin-top:24px}
+h1,h2,h3{color:var(--heading);margin:0;font-weight:600}h1{font-size:42px;line-height:1.12;font-weight:700;letter-spacing:-.04em}h2{font-size:20px;margin-top:48px;padding-top:8px;scroll-margin-top:72px}h3{font-size:15px;margin-top:24px}
 p{margin:12px 0}.lead{font-size:17px;color:var(--muted);margin-top:8px}.muted{color:var(--muted)}.note{font-size:14px;color:var(--muted);border-left:2px solid var(--border);padding-left:12px}
 .facts{border:1px solid var(--border);border-radius:6px;margin:16px 0 8px;display:grid;grid-template-columns:150px minmax(0,1fr);font-size:14px}
 .facts dt,.facts dd{margin:0;padding:9px 14px;border-top:1px solid var(--border)}.facts dt:first-of-type,.facts dt:first-of-type+dd{border-top:0}.facts dt{color:var(--muted);background:var(--subtle)}.facts dd{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:13px;overflow-wrap:anywhere;color:var(--heading)}
@@ -29,9 +30,9 @@ p{margin:12px 0}.lead{font-size:17px;color:var(--muted);margin-top:8px}.muted{co
 .steps strong{color:var(--heading);font-weight:600;margin-right:6px}
 .code{margin:12px 0 20px;border-radius:6px;overflow:hidden;background:var(--code-bg)}
 .code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px 6px 14px;background:var(--code-head);border-bottom:1px solid rgba(255,255,255,.06)}
-.code-head h3{margin:0;font-size:12px;font-weight:500;color:#a3acb9}
+.code-head h3{margin:0;font-size:12px;font-weight:500;color:#475569}
 pre{margin:0;padding:14px 16px;color:var(--code-text);overflow:auto}
-button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transparent;border:1px solid rgba(255,255,255,.14);border-radius:4px;padding:5px 9px;cursor:pointer}button:hover{background:rgba(255,255,255,.08);color:#fff}
+button{font:12px/1 inherit;font-family:inherit;color:#334155;background:transparent;border:1px solid #cbd5e1;border-radius:4px;padding:5px 9px;cursor:pointer}button:hover{background:#eff6ff;color:#1d4ed8}
 .endpoints{width:100%;border-collapse:collapse;font-size:14px;margin:16px 0}
 .endpoints td{padding:10px 0;border-top:1px solid var(--border);vertical-align:top}.endpoints tr:first-child td{border-top:0}.endpoints td:first-child{width:46%;padding-right:16px}
 .method{display:inline-block;font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:var(--ok-bg);padding:3px 5px;border-radius:3px;margin-right:6px;vertical-align:1px}
@@ -42,8 +43,8 @@ button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transpar
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/">Bajillion <span>gateway</span></a>
-  <nav aria-label="Primary"><a href="/">Dashboard</a><a href="/docs" aria-current="page">Docs</a></nav>
+  <a class="brand" href="/" aria-label="Paygent home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 7 8-4 8 4v5l-8 4-8-4zm0 5v5l8 4 8-4v-5M12 8v4m-2-2h4"/></svg>Paygent</a>
+  <nav aria-label="Primary"><a href="/">Home</a><a href="/dashboard">Console</a><a href="/docs" aria-current="page">Docs</a></nav>
 </header>
 <div class="layout">
 <aside aria-label="On this page">
@@ -56,11 +57,11 @@ button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transpar
   </ol>
 </aside>
 <main>
-  <h1>Quickstart</h1>
+  <h1>Developer quickstart</h1>
   <p class="lead">Request a publisher page, pay for it with an x402 micropayment, then check the receipt against the settled epoch.</p>
 
   <h2 id="network-heading">This gateway</h2>
-  <dl class="facts"><dt>Origin</dt><dd id="origin">—</dd><dt>Chain ID</dt><dd id="chain">—</dd><dt>Escrow</dt><dd id="escrow">—</dd><dt>Asset</dt><dd id="asset">—</dd><dt>Engine lanes</dt><dd id="lanes">—</dd><dt>HCS topic</dt><dd id="hcs">—</dd></dl>
+  <dl class="facts"><dt>Origin</dt><dd id="origin">—</dd><dt>Chain ID</dt><dd id="chain">—</dd><dt>Escrow</dt><dd id="escrow">—</dd><dt>Asset</dt><dd id="asset">—</dd><dt>Engine lanes</dt><dd id="lanes">—</dd><dt>HCS topic</dt><dd id="hcs">—</dd><dt>Publisher payouts</dt><dd id="doc-payouts">—</dd><dt>Validators</dt><dd id="doc-validators">—</dd><dt>Latest close</dt><dd id="doc-close">—</dd><dt>Latest DA bundle</dt><dd id="doc-da">—</dd></dl>
   <p id="network-status" class="muted" role="status">Loading gateway state…</p>
 
   <h2 id="flow-heading">How a paid request works</h2>
@@ -75,13 +76,16 @@ button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transpar
   <p class="note">A receipt records approval, not on-chain settlement. A paid request can carry a receipt even if the upstream publisher returns an error.</p>
   <div class="code"><div class="code-head"><h3>Inspect the 402 without paying</h3><button type="button" data-copy="curl">Copy</button></div>
   <pre id="curl">curl -i /crawl/city-desk/breaking-news</pre></div>
+  <p>The public single-crawl endpoint uses a pre-registered, funded Paygent crawler. It completes the signed retry on your behalf and returns a verified receipt without a wallet or operator token.</p>
+  <div class="code"><div class="code-head"><h3>Try a paid crawl with a built-in agent</h3><button type="button" data-copy="paid-curl">Copy</button></div>
+  <pre id="paid-curl"></pre></div>
 
   <h2 id="sdk-heading">Use the SDK</h2>
-  <p>You need Node.js 22+ and a checkout of the payments repo. Install the SDK from the repo root:</p>
+  <p>You need Node.js 22+ and a checkout of the payments repo. From your own client application directory, install the SDK using the absolute path to that checkout:</p>
   <div class="code"><div class="code-head"><h3>Terminal</h3><button type="button" data-copy="install">Copy</button></div>
-  <pre id="install">npm install ./sdk/x402-hedera-bajillion</pre></div>
-  <p>For a paid crawl, supply a funded, registered agent along with your own Commonware request signer and payer-state manager.</p>
-  <div class="code"><div class="code-head"><h3>crawl.mjs</h3><button type="button" data-copy="sdk">Copy</button></div>
+  <pre id="install">npm install /path/to/payments/sdk/x402-hedera-bajillion</pre></div>
+  <p>The following is a wire contract, not a standalone script. For your own agent, the gateway operator must register its Commonware Ed25519 public key and Hedera payer address; fund that address in the escrow. Your signer must build a Commonware signed request from the accepted terms and your payer state, then codec-encode it and return the base64 bytes as <code>requestB64</code>. The SDK does not ship that signer.</p>
+  <div class="code"><div class="code-head"><h3>SDK signing interface</h3><button type="button" data-copy="sdk">Copy</button></div>
   <pre id="sdk"></pre></div>
   <p class="note">Keep payer state in sync with acknowledged receipts. Parsing a receipt does not verify its Commonware signature, and bundle verification checks the canonical body hash and requested epoch, not that the hash was independently anchored to HCS.</p>
 
@@ -97,25 +101,28 @@ button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transpar
   <p id="copy-status" class="muted" role="status"></p>
 </main>
 </div>
+<script src="/assets/explorer.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 const origin = window.location.origin;
 $('origin').textContent = origin;
 $('curl').textContent = 'curl -i ' + origin + '/crawl/city-desk/breaking-news';
+$('paid-curl').textContent = `curl -fsS '${origin}/api/crawl' -H 'Content-Type: application/json' -d '{"agentId":"agent-1","publisherId":"city-desk","page":"today"}'`;
 function evidenceSnippet(epoch) {
   $('evidence').textContent = 'curl -fsS ' + origin + '/api/da/' + epoch;
 }
 evidenceSnippet(1);
   $('sdk').textContent = `import { createBajillionClient, fetchAndVerifyDaBundle } from '@x402/hedera-bajillion';
-import { signCommonwareRequest } from './my-commonware-signer.mjs';
 
 const gatewayUrl = ${JSON.stringify(origin)};
 const client = createBajillionClient({
   gatewayUrl,
   agentId: 'my-registered-agent',
   async signPayment({ agentId, accepted }) {
-    return { requestB64: await signCommonwareRequest(agentId, accepted) };
+    // Implement with your Commonware signer and current payer state.
+    // Return { requestB64: base64EncodedSignedRequest }.
+    throw new Error('Configure signing for ' + agentId + ' in epoch ' + accepted.extra.epoch);
   },
 });
 const { body, receipt } = await client.fetchWithPayment('/crawl/city-desk/breaking-news');
@@ -128,15 +135,13 @@ async function verifyReceiptEpoch() {
   console.log(bundle.da_hash);
 }
 // Call verifyReceiptEpoch() after the receipt's epoch is committed in /api/state.`;
-function hashscan(id, value, path, valid) {
-  $(id).textContent = value || 'Not configured';
-  if (!valid) return;
-  const a = document.createElement('a');
-  a.textContent = value;
-  a.href = 'https://hashscan.io/testnet/' + path + '/' + encodeURIComponent(value);
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  $(id).replaceChildren(a);
+function showAccounts(s, id, accounts) {
+  $(id).replaceChildren(...accounts.map(([name, address]) => {
+    const row = document.createElement('div');
+    row.append(name, evidenceNode(s, 'account', address, {short:true}));
+    return row;
+  }));
+  if (!accounts.length) $(id).textContent = 'Not configured';
 }
 async function load() {
   try {
@@ -144,11 +149,17 @@ async function load() {
     if (!response.ok) throw Error('State request failed');
     const s = await response.json();
     $('chain').textContent = s.chain_id;
-    $('asset').textContent = s.asset === '0.0.0' ? 'HBAR (0.0.0)' : s.asset;
+    $('asset').replaceChildren(s.asset === '0.0.0' ? 'HBAR (0.0.0)' : s.asset === s.token_address ? 'Token: ' : s.asset+' ',
+      ...(s.token_address ? [evidenceNode(s, 'contract', s.token_address, {short:true})] : []));
     $('lanes').textContent = s.engine_lanes;
-    hashscan('escrow', s.escrow_address, 'contract', s.chain_id === 296 && /^0x[\da-f]{40}$/i.test(s.escrow_address));
-    hashscan('hcs', s.hcs_topic_id, 'topic', s.chain_id === 296 && /^\d+\.\d+\.\d+$/.test(s.hcs_topic_id));
-    const epoch = s.history.at(-1)?.epoch;
+    $('escrow').replaceChildren(evidenceNode(s, 'contract', s.escrow_address, {short:true}));
+    $('hcs').replaceChildren(evidenceNode(s, 'topic', s.hcs_topic_id));
+    showAccounts(s, 'doc-payouts', s.publishers.map(p=>[p.name+' · ',p.payout]));
+    showAccounts(s, 'doc-validators', s.committee_validators.map(address=>['',address]));
+    const close = s.history.at(-1);
+    $('doc-close').replaceChildren(evidenceNode(s, 'transaction', close?.txHash, {short:true,label:close ? undefined : 'No committed epoch'}));
+    $('doc-da').replaceChildren(evidenceNode(s, 'da', close?.da_hash, {short:true}));
+    const epoch = close?.epoch;
     if (Number.isSafeInteger(epoch) && epoch > 0) evidenceSnippet(epoch);
     $('network-status').textContent = epoch ? 'The evidence curl example uses the latest committed epoch.' : 'No committed epoch yet. The evidence curl example uses epoch 1.';
   } catch {

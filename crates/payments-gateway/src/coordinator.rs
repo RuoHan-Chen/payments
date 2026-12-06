@@ -162,6 +162,7 @@ pub struct Coordinator {
     close_latencies: BTreeMap<u64, f64>,
     claim_latencies: BTreeMap<(u64, Address), f64>,
     last_claim_ms: Option<f64>,
+    last_batch_claim_ms: Option<f64>,
     settled_crawls: u64,
 }
 
@@ -309,6 +310,7 @@ impl Coordinator {
             close_latencies: BTreeMap::new(),
             claim_latencies: BTreeMap::new(),
             last_claim_ms: None,
+            last_batch_claim_ms: None,
             settled_crawls: 0,
         };
         if events.is_empty() {
@@ -1663,15 +1665,20 @@ impl Coordinator {
             let _ = self.refresh_escrow_balance().await;
             let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
             self.last_claim_ms = Some(elapsed_ms);
-            for payout in pending {
+            if publisher.is_some() {
                 self.claim_latencies
-                    .insert((epoch, payout.publisher), elapsed_ms);
+                    .insert((epoch, pending[0].publisher), elapsed_ms);
+            } else {
+                self.last_batch_claim_ms = Some(elapsed_ms);
             }
         }
         Ok(hashes.into_iter().collect())
     }
 
     fn paid(&mut self, epoch: u64, publisher: Address, tx_hash: String) -> Result<()> {
+        if self.claims.contains_key(&(epoch, publisher)) {
+            return Ok(());
+        }
         self.journal.append(&Event::Paid {
             epoch,
             publisher,
@@ -1703,6 +1710,7 @@ impl Coordinator {
                 .values()
                 .map(|a| a.payer_address)
                 .collect(),
+            pending_claims: Vec::new(),
         }
     }
 
@@ -1713,10 +1721,31 @@ impl Coordinator {
         {
             return None;
         }
-        Some(self.escrow_reader())
+        let mut reader = self.escrow_reader();
+        reader.pending_claims = self
+            .history
+            .values()
+            .flat_map(|(manifest, _)| {
+                manifest
+                    .payouts
+                    .iter()
+                    .map(|p| (manifest.epoch, p.publisher))
+            })
+            .filter(|key| !self.claims.contains_key(key))
+            .collect();
+        Some(reader)
     }
 
-    pub(crate) fn refresh_state(&mut self, snapshot: EscrowSnapshot, timing: Option<(u64, u64)>) {
+    pub(crate) fn refresh_state(
+        &mut self,
+        mut snapshot: EscrowSnapshot,
+        timing: Option<(u64, u64)>,
+    ) {
+        for (epoch, publisher, hash) in std::mem::take(&mut snapshot.claims) {
+            if let Err(error) = self.paid(epoch, publisher, hash) {
+                eprintln!("Could not persist observed claim for epoch {epoch}: {error}");
+            }
+        }
         if snapshot.revision == self.escrow_revision {
             let _ = self.apply_escrow_snapshot(snapshot);
             self.state_refreshed_at = Some(Instant::now());
@@ -1755,6 +1784,13 @@ impl Coordinator {
             "p50_ms":percentile(50),
             "p95_ms":percentile(95),
         })
+    }
+
+    pub(crate) fn crawl_approval_ms(&self, commitment_id: &str) -> Option<f64> {
+        self.recent_crawls
+            .iter()
+            .find(|r| r["paymentResponse"]["commitmentId"].as_str() == Some(commitment_id))
+            .and_then(|r| r["approval_ms"].as_f64())
     }
 
     pub fn state(&self) -> Value {
@@ -1802,6 +1838,7 @@ impl Coordinator {
             "last_close_ms":self.close_latencies.last_key_value().map(|(_, ms)| ms),
             "avg_close_ms":(!self.close_latencies.is_empty()).then(|| self.close_latencies.values().sum::<f64>() / self.close_latencies.len() as f64),
             "last_claim_ms":self.last_claim_ms,
+            "last_batch_claim_ms":self.last_batch_claim_ms,
             "total_paid_crawls":self.accepted.len(),
             "total_committed_epochs":self.history.len(),
             "total_claims":self.claims.len(),
@@ -1816,6 +1853,7 @@ impl Coordinator {
         "avg_approval_ms":(self.measured_approvals > 0).then(|| self.approval_latency.as_secs_f64() * 1_000.0 / self.measured_approvals as f64),
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
+        "token_address":network.token.map(|token| display_hex(&token)),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
         "asset":network.asset,"escrow_balance_tinybars":self.cached_unallocated_escrow.map(|amount| amount.to_string()),
         "escrow_halted":self.escrow_halted,
@@ -1838,12 +1876,14 @@ pub(crate) struct EscrowReader {
     revision: u64,
     settlement: Arc<dyn SettlementAdapter>,
     payers: BTreeSet<Address>,
+    pending_claims: Vec<(u64, Address)>,
 }
 
 pub(crate) struct EscrowSnapshot {
     revision: u64,
     halted: bool,
     balances: Result<(u64, BTreeMap<Address, PayerEscrow>)>,
+    claims: Vec<(u64, Address, String)>,
 }
 
 impl EscrowSnapshot {
@@ -1865,10 +1905,35 @@ impl EscrowReader {
             Ok((balance, self.read_payers(balance).await?))
         }
         .await;
+        let mut claims = Vec::new();
+        let mut pending = self.pending_claims.iter().copied();
+        let mut requests = tokio::task::JoinSet::new();
+        loop {
+            while requests.len() < 8 {
+                let Some((epoch, publisher)) = pending.next() else {
+                    break;
+                };
+                let settlement = self.settlement.clone();
+                requests.spawn(async move {
+                    settlement
+                        .query_claim(epoch, publisher)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|hash| (epoch, publisher, hash))
+                });
+            }
+            match requests.join_next().await {
+                Some(Ok(Some(claim))) => claims.push(claim),
+                Some(_) => {}
+                None => break,
+            }
+        }
         EscrowSnapshot {
             revision: self.revision,
             halted,
             balances,
+            claims,
         }
     }
 
