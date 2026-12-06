@@ -133,6 +133,16 @@ fn upstream_url(origin: &Url, path: &str, query: Option<&str>) -> Url {
     url
 }
 
+fn connection_names(headers: &HeaderMap, name: &str) -> bool {
+    headers.get_all(header::CONNECTION).iter().any(|value| {
+        value.to_str().ok().is_some_and(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(name))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,14 +162,4 @@ mod tests {
             }
         }
     }
-}
-
-fn connection_names(headers: &HeaderMap, name: &str) -> bool {
-    headers.get_all(header::CONNECTION).iter().any(|value| {
-        value.to_str().ok().is_some_and(|value| {
-            value
-                .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case(name))
-        })
-    })
 }
