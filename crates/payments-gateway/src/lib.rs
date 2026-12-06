@@ -2,11 +2,13 @@ pub mod audit;
 pub mod challenge;
 pub mod committee;
 pub mod coordinator;
+pub mod da;
 pub mod http;
 pub mod journal;
 pub mod merkle;
 pub mod registry;
 pub mod settlement;
+pub mod validator;
 pub mod x402;
 
 use serde::{Deserialize, Serialize};

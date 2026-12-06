@@ -7,7 +7,7 @@ contract CommitteeVerifier is IValidityVerifier {
     error InvalidCommittee();
 
     uint256 private constant HALF_ORDER = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
-    bytes32 private constant OMISSION_CHALLENGE = keccak256("BAJILLION_OMISSION_CHALLENGE_V1");
+    bytes32 private constant CHALLENGE_DOMAIN = keccak256("BAJILLION_CHALLENGE_V1");
     uint256 public immutable threshold;
     uint256 public immutable validatorCount;
     mapping(address => bool) public isValidator;
@@ -43,13 +43,14 @@ contract CommitteeVerifier is IValidityVerifier {
         );
     }
 
-    function verifyChallenge(uint64 epoch, bytes32 proofHash, bytes calldata verifierProof)
+    function verifyChallenge(address, uint64 epoch, bytes32 proofHash, bytes calldata verifierProof)
         external
         view
+        override
         returns (bool)
     {
         return _verify(
-            keccak256(abi.encode(OMISSION_CHALLENGE, block.chainid, msg.sender, epoch, proofHash)), verifierProof
+            keccak256(abi.encode(block.chainid, msg.sender, CHALLENGE_DOMAIN, epoch, proofHash)), verifierProof
         );
     }
 
