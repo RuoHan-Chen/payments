@@ -39,6 +39,7 @@ use std::{
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
 const STATE_REFRESH_TTL: Duration = Duration::from_secs(5);
+const APPROVAL_WINDOW: usize = 512;
 pub const DEFAULT_ENGINE_LANES: usize = 4;
 
 pub(crate) enum Admission {
@@ -157,6 +158,10 @@ pub struct Coordinator {
     recent_crawls: VecDeque<Value>,
     approval_latency: Duration,
     measured_approvals: u64,
+    approval_samples: VecDeque<f64>,
+    close_latencies: BTreeMap<u64, f64>,
+    claim_latencies: BTreeMap<(u64, Address), f64>,
+    last_claim_ms: Option<f64>,
     settled_crawls: u64,
 }
 
@@ -300,6 +305,10 @@ impl Coordinator {
             recent_crawls: VecDeque::new(),
             approval_latency: Duration::ZERO,
             measured_approvals: 0,
+            approval_samples: VecDeque::with_capacity(APPROVAL_WINDOW),
+            close_latencies: BTreeMap::new(),
+            claim_latencies: BTreeMap::new(),
+            last_claim_ms: None,
             settled_crawls: 0,
         };
         if events.is_empty() {
@@ -438,7 +447,7 @@ impl Coordinator {
                 .open_epoch_accrued
                 .checked_add(u128::from(record.amount))
                 .ok_or(Error::Conflict("open epoch accrual overflow"))?;
-            self.record(record, Arc::new(approved), accrued);
+            self.record(record, Arc::new(approved), accrued, None);
         }
         Ok(())
     }
@@ -851,12 +860,19 @@ impl Coordinator {
             self.admission_failed = true;
         }
         let result = result.map(|(approved, record)| {
-            self.approval_latency += started.elapsed();
+            let elapsed = started.elapsed();
+            let approval_ms = elapsed.as_secs_f64() * 1_000.0;
+            self.approval_latency += elapsed;
             self.measured_approvals += 1;
+            if self.approval_samples.len() == APPROVAL_WINDOW {
+                self.approval_samples.pop_front();
+            }
+            self.approval_samples.push_back(approval_ms);
             self.record(
                 record.clone(),
                 approved,
                 self.open_epoch_accrued + u128::from(pending.amount),
+                Some(approval_ms),
             );
             record
         });
@@ -908,7 +924,13 @@ impl Coordinator {
         )
     }
 
-    fn record(&mut self, record: Accepted, approved: Arc<Approved>, accrued: u128) {
+    fn record(
+        &mut self,
+        record: Accepted,
+        approved: Arc<Approved>,
+        accrued: u128,
+        approval_ms: Option<f64>,
+    ) {
         self.open_epoch_accrued = accrued;
         let legacy_quote = self.legacy_quotes.remove(&record.quote_id);
         if let (Some(quote), Ok(response)) = (
@@ -926,6 +948,8 @@ impl Coordinator {
                 "agentId":record.agent,"publisherId":record.publisher,"path":path,
                 "paymentRequired":{"x402Version":2,"accepts":[quote.accepted]},
                 "paymentResponse":response,
+                "approval_ms":approval_ms,
+                "lane":self.engine.as_ref().map(|engine| engine.lane_for(&approved.state.account)),
             }));
         }
         *self.spent.entry(record.agent.clone()).or_default() += record.amount;
@@ -1102,9 +1126,15 @@ pub(crate) fn project_close(
 impl Coordinator {
     /// Returns None for an empty epoch, leaving its number available for the next real close.
     pub async fn close_epoch(&mut self) -> Result<Option<(Manifest, String)>> {
-        self.try_close_epoch().await.map_err(|error| match error {
+        let started = Instant::now();
+        let result = self.try_close_epoch().await.map_err(|error| match error {
             CloseError::Retryable(error) | CloseError::Fatal(error) => error,
-        })
+        })?;
+        if let Some((manifest, _)) = &result {
+            self.close_latencies
+                .insert(manifest.epoch, started.elapsed().as_secs_f64() * 1_000.0);
+        }
+        Ok(result)
     }
 
     pub(crate) fn forced_exit_poll(&self) -> Option<ForcedExitPoll> {
@@ -1455,7 +1485,7 @@ impl Coordinator {
                     record.amount,
                     &record.request_b64,
                 )?;
-                self.record(record, Arc::new(approved), accrued);
+                self.record(record, Arc::new(approved), accrued, None);
             }
             Event::Frozen { epoch, .. }
                 if epoch == self.epoch && matches!(self.phase, Phase::Open) =>
@@ -1583,6 +1613,7 @@ impl Coordinator {
     }
 
     pub async fn claim(&mut self, epoch: u64, publisher: Option<&str>) -> Result<Vec<String>> {
+        let started = Instant::now();
         let (manifest, _) = self
             .history
             .get(&epoch)
@@ -1625,11 +1656,17 @@ impl Coordinator {
             } else {
                 self.settlement.claim_batch(epoch, &pending).await?
             };
-            for payout in pending {
+            for payout in &pending {
                 self.paid(epoch, payout.publisher, hash.clone())?;
             }
             hashes.insert(hash);
             let _ = self.refresh_escrow_balance().await;
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            self.last_claim_ms = Some(elapsed_ms);
+            for payout in pending {
+                self.claim_latencies
+                    .insert((epoch, payout.publisher), elapsed_ms);
+            }
         }
         Ok(hashes.into_iter().collect())
     }
@@ -1707,6 +1744,19 @@ impl Coordinator {
         self.escrow_reader().read_payers(mock_balance).await
     }
 
+    fn approval_latency_state(&self) -> Value {
+        let mut samples: Vec<_> = self.approval_samples.iter().copied().collect();
+        samples.sort_unstable_by(f64::total_cmp);
+        let n = samples.len();
+        let percentile = |p: usize| (n > 0).then(|| samples[(n * p).div_ceil(100) - 1]);
+        json!({
+            "samples":n,
+            "avg_ms":(n > 0).then(|| samples.iter().sum::<f64>() / n as f64),
+            "p50_ms":percentile(50),
+            "p95_ms":percentile(95),
+        })
+    }
+
     pub fn state(&self) -> Value {
         let network = self.settlement.network_info();
         let agents: Vec<_> = self.registry().agents.iter().map(|(id, a)| json!({
@@ -1727,13 +1777,15 @@ impl Coordinator {
                 json!({"publisher":display_hex(&p.publisher),"publisherIds":publisher_ids,"amountTinybars":p.amount_tinybars.to_string(),
                     "proof":p.proof.iter().map(|hash| display_hex(hash)).collect::<Vec<_>>(),
                     "status":if claim.is_some() {"PAID"} else {"UNCLAIMED"},"txHash":claim,
-                    "hashScan":claim.and_then(|hash| network.tx_link(hash))})
+                    "hashScan":claim.and_then(|hash| network.tx_link(hash)),
+                    "claim_ms":self.claim_latencies.get(&(m.epoch,p.publisher))})
             }).collect();
             json!({"epoch":m.epoch,"claimRoot":display_hex(&m.claim_root),"matrixRoot":display_hex(&m.matrix_root),
                 "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),
                 "audit":self.audit_records.get(&m.epoch).map(AuditRecord::state),
                 "da_hash":self.da_hashes.get(&m.epoch).map(|hash| display_hex(hash)),
-                "committee":self.committee_records.get(&m.epoch),"payouts":payouts})
+                "committee":self.committee_records.get(&m.epoch),"payouts":payouts,
+                "close_ms":self.close_latencies.get(&m.epoch)})
         }).collect();
         let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
             json!({"agentId":agent,"publisherId":publisher,"count":count,"amountTinybars":amount.to_string()})).collect();
@@ -1744,6 +1796,17 @@ impl Coordinator {
             .unwrap_or_default();
         let mut state = json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
         "engine_lane_stats":lanes.iter().enumerate().map(|(lane, sequence)| json!({"lane":lane,"admitted":sequence,"wal_sequence":sequence})).collect::<Vec<_>>(),
+        "lane_stats":lanes.iter().enumerate().map(|(lane, sequence)| json!({"lane":lane,"admitted_count":sequence,"wal_seq":sequence})).collect::<Vec<_>>(),
+        "approval_latency":self.approval_latency_state(),
+        "settlement_metrics":{
+            "last_close_ms":self.close_latencies.last_key_value().map(|(_, ms)| ms),
+            "avg_close_ms":(!self.close_latencies.is_empty()).then(|| self.close_latencies.values().sum::<f64>() / self.close_latencies.len() as f64),
+            "last_claim_ms":self.last_claim_ms,
+            "total_paid_crawls":self.accepted.len(),
+            "total_committed_epochs":self.history.len(),
+            "total_claims":self.claims.len(),
+            "compression_ratio":(!self.history.is_empty()).then(|| self.accepted.len() as f64 / self.history.len().max(1) as f64),
+        },
         "phase":match self.phase {
             Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
         },"stats":{"accepted":self.accepted.len(),"activePairs":self.matrix.len(),"closedEpochs":self.history.len(),

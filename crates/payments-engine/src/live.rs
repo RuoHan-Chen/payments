@@ -400,6 +400,10 @@ impl LiveEngine {
             .collect()
     }
 
+    pub fn lane_for(&self, payer: &PublicKey) -> usize {
+        sender_lane(payer, self.lanes.len())
+    }
+
     pub fn admit(
         &self,
         payment: PaymentRequest,
@@ -409,7 +413,7 @@ impl LiveEngine {
         if *epoch != (payment.epoch, false) {
             return Err(LiveError::Frozen);
         }
-        let lane = sender_lane(&payment.payer, self.lanes.len());
+        let lane = self.lane_for(&payment.payer);
         self.call(lane, move |lane| lane.admit(payment, encode))?
     }
 
