@@ -209,7 +209,10 @@ async fn main() -> Result<()> {
     let app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?
         .with_withdrawal_signers(withdrawal_signers);
     eprintln!("Bajillion gateway listening at {origin}");
-    axum::serve(listener, router(app)).await?;
+    tokio::select! {
+        result = axum::serve(listener, router(app.clone())) => result?,
+        () = app.watch_forced_exits(std::time::Duration::from_secs(2)) => (),
+    }
     Ok(())
 }
 

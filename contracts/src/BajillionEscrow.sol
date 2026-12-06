@@ -63,6 +63,8 @@ contract BajillionEscrow {
     mapping(address => SoftWithdraw) public softWithdrawals;
     mapping(address => uint256) public claimableWithdrawals;
     mapping(address => uint256) public forcedWithdrawRequestedAt;
+    mapping(address => uint256) public forcedExitLockedDebit;
+    mapping(address => uint64) public forcedExitLockedEpoch;
     mapping(address => uint256) private forcedExitEpoch;
     uint64 public immutable forcedWithdrawDelay;
     mapping(uint64 => bytes32) public epochClaimRoots;
@@ -132,10 +134,29 @@ contract BajillionEscrow {
         emit ForcedWithdrawRequested(msg.sender, block.timestamp);
     }
 
+    function lockForcedExitDebit(uint64 epoch, address payer, uint256 lockedDebit, bytes calldata proof) external {
+        if (halted) revert Halted();
+        if (uint256(epoch) != uint256(lastEpoch) + 1) revert InvalidEpoch();
+        if (
+            forcedWithdrawRequestedAt[payer] == 0 || lockedDebit > payerEscrow[payer]
+                || (forcedExitLockedEpoch[payer] == epoch && lockedDebit < forcedExitLockedDebit[payer])
+        ) revert InvalidWithdrawal();
+        if (!verifier.verifyForcedExitLock(epoch, payer, lockedDebit, proof)) revert InvalidProof();
+        forcedExitLockedEpoch[payer] = epoch;
+        forcedExitLockedDebit[payer] = lockedDebit;
+    }
+
     function executeForcedWithdraw() external {
         if (!halted && !_forcedExitReady(msg.sender)) revert InvalidWithdrawal();
         uint256 amount = payerEscrow[msg.sender];
-        delete payerEscrow[msg.sender];
+        if (!halted && forcedExitLockedEpoch[msg.sender] == uint256(lastEpoch) + 1) {
+            uint256 locked = forcedExitLockedDebit[msg.sender];
+            if (locked > amount) locked = amount;
+            payerEscrow[msg.sender] = locked;
+            amount -= locked;
+        } else {
+            delete payerEscrow[msg.sender];
+        }
         delete softWithdrawals[msg.sender];
         delete forcedWithdrawRequestedAt[msg.sender];
         forcedExitEpoch[msg.sender] = uint256(lastEpoch) + 1;
@@ -218,6 +239,8 @@ contract BajillionEscrow {
             } else {
                 payerEscrow[payer] = available - amount;
             }
+            delete forcedExitLockedDebit[payer];
+            delete forcedExitLockedEpoch[payer];
             total += amount;
         }
         if (total != totalPayout) revert InvalidClose();

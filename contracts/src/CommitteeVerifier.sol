@@ -43,6 +43,14 @@ contract CommitteeVerifier is IValidityVerifier {
         );
     }
 
+    function verifyForcedExitLock(uint64 epoch, address payer, uint256 lockedDebit, bytes calldata proof)
+        external view override returns (bool)
+    {
+        return _verify(
+            keccak256(abi.encode("FORCED_EXIT_LOCK", block.chainid, msg.sender, epoch, payer, lockedDebit)), proof
+        );
+    }
+
     function verifyChallenge(uint64 epoch, bytes32 proofHash, bytes calldata verifierProof)
         external
         view

@@ -86,6 +86,12 @@ pub trait SettlementAdapter: Send + Sync {
     async fn payer_escrow(&self, _: Address) -> Result<Option<PayerEscrow>> {
         Ok(None)
     }
+    async fn forced_withdraw_requested(&self, payer: Address) -> Result<bool> {
+        Ok(self
+            .payer_escrow(payer)
+            .await?
+            .is_some_and(|funding| funding.forced_at != 0))
+    }
     fn network_info(&self) -> &NetworkInfo;
     fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
         Ok(())
@@ -491,6 +497,16 @@ impl EvmMerkleSettlement {
 
 #[async_trait]
 impl SettlementAdapter for EvmMerkleSettlement {
+    async fn forced_withdraw_requested(&self, payer: Address) -> Result<bool> {
+        let data = self
+            .call(calldata(
+                "forcedWithdrawRequestedAt(address)",
+                &[address_word(payer)],
+            ))
+            .await?;
+        Ok(quantity(&data)? != 0)
+    }
+
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
         let (debits_addresses, debits_values) = delta_arrays(&manifest.payer_debits);
         let (withdraw_addresses, withdraw_values) = delta_arrays(&manifest.withdrawals);

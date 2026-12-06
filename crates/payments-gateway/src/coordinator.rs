@@ -34,6 +34,12 @@ use std::{
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
 
+pub(crate) struct ForcedExitPoll {
+    pub(crate) epoch: u64,
+    pub(crate) settlement: Arc<dyn SettlementAdapter>,
+    pub(crate) payers: BTreeSet<Address>,
+}
+
 #[derive(Default)]
 enum Phase {
     #[default]
@@ -668,6 +674,53 @@ impl Coordinator {
         self.try_close_epoch().await.map_err(|error| match error {
             CloseError::BlockedAudit(error) | CloseError::Fatal(error) => error,
         })
+    }
+
+    pub(crate) fn forced_exit_poll(&self) -> Option<ForcedExitPoll> {
+        if self.open_epoch_accrued == 0 || self.escrow_halted || self.settlement.is_mock() {
+            return None;
+        }
+        let payers = self
+            .matrix
+            .keys()
+            .map(|(agent, _)| self.registry().agents[agent].payer_address)
+            .collect();
+        Some(ForcedExitPoll {
+            epoch: self.epoch,
+            settlement: Arc::clone(&self.settlement),
+            payers,
+        })
+    }
+
+    pub(crate) fn first_payment_exit_check(
+        &self,
+        auth: &Authorization,
+    ) -> Option<(Arc<dyn SettlementAdapter>, Address)> {
+        if self.settlement.is_mock()
+            || self.accepted.contains_key(&auth.payload.idempotency_key)
+            || self
+                .matrix
+                .keys()
+                .any(|(agent, _)| agent == &auth.payload.agent_id)
+        {
+            return None;
+        }
+        let payer = self
+            .registry()
+            .agents
+            .get(&auth.payload.agent_id)?
+            .payer_address;
+        Some((Arc::clone(&self.settlement), payer))
+    }
+
+    pub(crate) async fn close_for_forced_exit(&mut self, epoch: u64) -> Result<()> {
+        if self.epoch == epoch && !self.escrow_halted {
+            self.escrow_halted = self.settlement.escrow_halted().await?;
+            if !self.escrow_halted {
+                self.close_epoch().await?;
+            }
+        }
+        Ok(())
     }
 
     async fn try_close_epoch(

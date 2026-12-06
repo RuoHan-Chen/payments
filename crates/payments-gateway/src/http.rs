@@ -88,6 +88,63 @@ impl App {
         })
     }
 
+    pub async fn watch_forced_exits(&self, interval: Duration) {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            if let Err(error) = self.check_forced_exits().await {
+                eprintln!("forced-exit watcher: {error}");
+            }
+        }
+    }
+
+    async fn check_forced_exits(&self) -> Result<()> {
+        let poll = self.coordinator.lock().await.forced_exit_poll();
+        let Some(poll) = poll else { return Ok(()) };
+        let mut reads = JoinSet::new();
+        for payer in poll.payers {
+            let settlement = Arc::clone(&poll.settlement);
+            reads.spawn(async move { settlement.forced_withdraw_requested(payer).await });
+        }
+        let mut read_error = None;
+        while let Some(result) = reads.join_next().await {
+            match result.map_err(|_| Error::Conflict("forced-exit poll task failed"))? {
+                Ok(true) => {
+                    return self
+                        .coordinator
+                        .lock()
+                        .await
+                        .close_for_forced_exit(poll.epoch)
+                        .await
+                }
+                Ok(false) => (),
+                Err(error) => read_error = Some(error),
+            }
+        }
+        read_error.map_or(Ok(()), Err)
+    }
+
+    async fn check_first_payment_forced_exit(&self, auth: &Authorization) -> Result<()> {
+        let check = self.coordinator.lock().await.first_payment_exit_check(auth);
+        if let Some((settlement, payer)) = check {
+            if let Some(funding) = settlement.payer_escrow(payer).await? {
+                if funding.forced_at != 0 {
+                    return Err(Error::Conflict("payer has a forced withdrawal pending"));
+                }
+                let amount = auth
+                    .accepted
+                    .amount
+                    .parse::<u64>()
+                    .map_err(|_| Error::Invalid("invalid payment amount"))?;
+                if amount > funding.balance.saturating_sub(funding.soft_amount) {
+                    return Err(Error::Conflict("insufficient payer escrow"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn with_withdrawal_signers(
         mut self,
         signers: BTreeMap<String, EvmMerkleSettlement>,
@@ -191,7 +248,13 @@ async fn crawl(
                     .to_str()
                     .map_err(|_| Error::Invalid("invalid payment signature header"))?,
             )?;
-            let record = coordinator.accept(&publisher, &path, &article, auth)?;
+            drop(coordinator);
+            app.check_first_payment_forced_exit(&auth).await?;
+            let record = app
+                .coordinator
+                .lock()
+                .await
+                .accept(&publisher, &path, &article, auth)?;
             with_header(
                 Html(record.page).into_response(),
                 x402::RESPONSE,
@@ -286,6 +349,7 @@ async fn withdraw(
         .get(&agent)
         .ok_or(Error::NotFound("withdrawal demo signer"))?;
     let mut coordinator = app.coordinator.lock().await;
+    let requested = matches!(request, Withdrawal::RequestForced);
     let hash = match request {
         Withdrawal::Soft { amount } => {
             signer
@@ -297,6 +361,12 @@ async fn withdraw(
         Withdrawal::ExecuteForced => signer.execute_forced_withdraw().await?,
     };
     let _ = coordinator.refresh_escrow_balance().await;
+    drop(coordinator);
+    if requested {
+        if let Err(error) = app.check_forced_exits().await {
+            eprintln!("forced-exit request settlement: {error}");
+        }
+    }
     Ok(Json(json!({"txHash":hash})))
 }
 

@@ -414,9 +414,18 @@ async fn serve_with_payer(
 }
 
 async fn serve_with_agents(
+    c: Coordinator,
+    keys: BTreeMap<String, PrivateKey>,
+    signer: Option<EvmMerkleSettlement>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    serve_with_optional_exit_watcher(c, keys, signer, false).await
+}
+
+async fn serve_with_optional_exit_watcher(
     mut c: Coordinator,
     keys: BTreeMap<String, PrivateKey>,
     signer: Option<EvmMerkleSettlement>,
+    watch: bool,
 ) -> (String, tokio::task::JoinHandle<()>) {
     c.recover().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -427,7 +436,14 @@ async fn serve_with_agents(
     (
         origin,
         tokio::spawn(async move {
-            axum::serve(listener, router(app)).await.unwrap();
+            if watch {
+                tokio::select! {
+                    result = axum::serve(listener, router(app.clone())) => result.unwrap(),
+                    () = app.watch_forced_exits(Duration::from_millis(50)) => (),
+                }
+            } else {
+                axum::serve(listener, router(app)).await.unwrap();
+            }
         }),
     )
 }
@@ -1216,11 +1232,21 @@ async fn start_anvil(temp: &Path) -> (Anvil, Client, String, std::path::PathBuf)
 
 #[tokio::test(flavor = "multi_thread")]
 async fn anvil_forced_exit_does_not_block_later_epochs() {
+    check_anvil_forced_exit(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_forced_exit_watcher_settles_before_payer_can_reclaim_spent_funds() {
+    check_anvil_forced_exit(true).await;
+}
+
+async fn check_anvil_forced_exit(watch: bool) {
     let temp = tempfile::tempdir().unwrap();
     let (_anvil, client, url, out) = start_anvil(temp.path()).await;
     let accounts = rpc(&client, &url, "eth_accounts", json!([])).await;
     let deployer = accounts[0].as_str().unwrap();
     let mut registry = registry();
+    let publisher = registry.publishers["city-desk"].payout;
     let other = PrivateKey::from_seed(90);
     let other_payer = parse_hex(accounts[1].as_str().unwrap()).unwrap();
     registry.agents.insert(
@@ -1274,10 +1300,11 @@ async fn anvil_forced_exit_does_not_block_later_epochs() {
         Arc::new(NoopAuditSink),
     )
     .unwrap();
-    let (origin, app) = serve_with_agents(
+    let (origin, app) = serve_with_optional_exit_watcher(
         c,
         BTreeMap::from([("agent".into(), agent()), ("other".into(), other)]),
         None,
+        watch,
     )
     .await;
     let post = |path: &str| {
@@ -1288,6 +1315,32 @@ async fn anvil_forced_exit_does_not_block_later_epochs() {
     let crawl = |agent: &str| {
         post("/api/crawl").json(&json!({"agentId":agent,"publisherId":"city-desk","page":"today"}))
     };
+    if watch {
+        settlement.request_forced_withdraw().await.unwrap();
+        rpc(&client, &url, "evm_increaseTime", json!([60])).await;
+        rpc(&client, &url, "evm_mine", json!([])).await;
+        let url = format!("{origin}/crawl/city-desk/today");
+        let quote = client.get(&url).send().await.unwrap();
+        let quote: Challenge =
+            x402::decode(quote.headers()[x402::REQUIRED].to_str().unwrap()).unwrap();
+        let rejected = client
+            .get(url)
+            .header(
+                x402::SIGNATURE,
+                x402::encode(&auth(quote.accepts[0].clone(), "pre-aged-exit")).unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        assert!(rejected
+            .text()
+            .await
+            .unwrap()
+            .contains("forced withdrawal pending"));
+        settlement.execute_forced_withdraw().await.unwrap();
+        settlement.deposit_for(payer_address(), 100).await.unwrap();
+    }
     for agent in ["agent", "other"] {
         let trace: Value = crawl(agent)
             .send()
@@ -1301,9 +1354,78 @@ async fn anvil_forced_exit_does_not_block_later_epochs() {
         assert_eq!(trace["receiptVerified"], true);
     }
     settlement.request_forced_withdraw().await.unwrap();
+    if watch {
+        let published = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(close) = settlement.query_epoch_root(1).await.unwrap() {
+                    break close;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("watcher did not automatically close epoch one");
+        assert_eq!(published.total_payout, 20);
+        let tx = rpc(
+            &client,
+            &url,
+            "eth_getTransactionByHash",
+            json!([published.tx_hash]),
+        )
+        .await;
+        assert_eq!(tx["value"], "0x0");
+        assert_eq!(
+            settlement
+                .payer_escrow(payer_address())
+                .await
+                .unwrap()
+                .unwrap()
+                .balance,
+            90
+        );
+    }
     rpc(&client, &url, "evm_increaseTime", json!([60])).await;
     rpc(&client, &url, "evm_mine", json!([])).await;
-    settlement.execute_forced_withdraw().await.unwrap();
+    let balance = || async {
+        let raw = rpc(
+            &client,
+            &url,
+            "eth_getBalance",
+            json!([display_hex(&payer_address()), "latest"]),
+        )
+        .await;
+        u128::from_str_radix(raw.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+    };
+    let before = if watch { balance().await } else { 0 };
+    let exit_hash = settlement.execute_forced_withdraw().await.unwrap();
+    if watch {
+        let receipt = rpc(
+            &client,
+            &url,
+            "eth_getTransactionReceipt",
+            json!([exit_hash]),
+        )
+        .await;
+        let quantity = |key: &str| {
+            u128::from_str_radix(receipt[key].as_str().unwrap().trim_start_matches("0x"), 16)
+                .unwrap()
+        };
+        let fee = quantity("gasUsed") * quantity("effectiveGasPrice");
+        let after = balance().await;
+        assert_eq!(after + fee - before, 90);
+        let before = settlement.account_balance(publisher).await.unwrap();
+        post("/api/epochs/1/claim")
+            .json(&json!({"publisherId":"city-desk"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            settlement.account_balance(publisher).await.unwrap() - before,
+            20
+        );
+    }
     assert_eq!(
         settlement
             .payer_escrow(payer_address())
@@ -1314,6 +1436,9 @@ async fn anvil_forced_exit_does_not_block_later_epochs() {
         0
     );
     for epoch in [1, 2] {
+        if watch && epoch == 1 {
+            continue;
+        }
         if epoch == 2 {
             let trace: Value = crawl("other")
                 .send()
@@ -1701,6 +1826,15 @@ async fn anvil_publish_and_claim() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    assert_eq!(
+        settlement
+            .query_epoch_root(3)
+            .await
+            .unwrap()
+            .unwrap()
+            .total_payout,
+        10
+    );
     let payer_state = || client.get(format!("{origin}/api/state")).send();
     let before: Value = payer_state()
         .await
@@ -1815,7 +1949,7 @@ async fn anvil_publish_and_claim() {
     let blocked = control("/api/epochs/close").send().await.unwrap();
     assert_eq!(blocked.status(), StatusCode::BAD_GATEWAY);
     assert!(blocked.text().await.unwrap().contains("reverted"));
-    assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
+    assert!(settlement.query_epoch_root(4).await.unwrap().is_none());
     assert_eq!(
         control("/api/epochs/2/claim-batch")
             .send()
