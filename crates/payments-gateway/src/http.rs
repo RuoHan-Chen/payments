@@ -1,4 +1,5 @@
 use crate::{
+    committee::{RemoteCommittee, THRESHOLD},
     coordinator::{Admission, Coordinator, PaymentReceipt},
     display_hex,
     registry::key,
@@ -19,21 +20,30 @@ use commonware_cryptography::{ed25519::PrivateKey, Sha256, Signer};
 use payments_client::{Map, Namespace, SignedRequest};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256 as TokenHash};
 use std::{
     collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     sync::{Mutex, RwLock},
     task::JoinSet,
 };
 
+const HEALTH_TTL: Duration = Duration::from_secs(2);
+
 #[derive(Clone)]
 pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
+    state_refresh: Arc<Mutex<()>>,
+    remote_committee: Option<Arc<RemoteCommittee>>,
+    committee_health: Arc<Mutex<Option<(Instant, usize)>>>,
     admissions: Arc<RwLock<()>>,
     origin: String,
+    public_origin: Option<String>,
+    control_token: Option<[u8; 32]>,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
     upstreams: Option<Arc<crate::proxy::Upstreams>>,
@@ -81,9 +91,14 @@ impl App {
             .build()
             .map_err(|_| Error::Invalid("could not initialize crawler client"))?;
         Ok(Self {
+            remote_committee: coordinator.remote_committee(),
             coordinator: Arc::new(Mutex::new(coordinator)),
+            state_refresh: Arc::default(),
+            committee_health: Arc::default(),
             admissions: Arc::default(),
             origin: origin.trim_end_matches('/').into(),
+            public_origin: None,
+            control_token: None,
             sim: Arc::new(Simulator {
                 keys,
                 namespace: Namespace::new(namespace),
@@ -165,6 +180,37 @@ impl App {
         self.upstreams = Some(Arc::new(upstreams));
         self
     }
+
+    pub fn with_public_origin(mut self, origin: &str) -> Result<Self> {
+        let url =
+            reqwest::Url::parse(origin).map_err(|_| Error::Invalid("invalid public origin"))?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(Error::Invalid("public origin must be a bare HTTPS origin"));
+        }
+        self.public_origin = Some(url.origin().ascii_serialization());
+        Ok(self)
+    }
+
+    pub fn with_control_token(mut self, token: &str) -> Result<Self> {
+        if !(32..=256).contains(&token.len())
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::Invalid(
+                "control token must be 32–256 URL-safe characters",
+            ));
+        }
+        self.control_token = Some(TokenHash::digest(token).into());
+        Ok(self)
+    }
 }
 
 pub fn router(app: App) -> Router {
@@ -177,15 +223,49 @@ pub fn router(app: App) -> Router {
         .route("/api/payers/{agent}/withdraw", post(withdraw))
         .route("/api/epochs/{epoch}/claim", post(claim))
         .route("/api/epochs/{epoch}/claim-batch", post(claim_batch))
-        .route_layer(middleware::from_fn(require_control_header))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            require_control_header,
+        ))
         .route("/", get(index))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
+        .route("/healthz", get(healthz))
         .route("/api/da/context", get(da_context))
         .route("/api/da/{epoch}", get(da_by_epoch))
         .route("/api/da/by-hash/{hash}", get(da_by_hash))
         .layer(DefaultBodyLimit::max(2_048))
         .with_state(app)
+}
+
+async fn healthz(State(app): State<App>) -> impl IntoResponse {
+    let Some(committee) = app.remote_committee.as_ref() else {
+        return (
+            StatusCode::OK,
+            Json(json!({"ok":true,"committee_mode":"local"})),
+        );
+    };
+    let mut cached = app.committee_health.lock().await;
+    let healthy = match *cached {
+        Some((checked_at, healthy)) if checked_at.elapsed() < HEALTH_TTL => healthy,
+        _ => {
+            let healthy = committee.healthy_validators().await;
+            *cached = Some((Instant::now(), healthy));
+            healthy
+        }
+    };
+    let ok = healthy >= THRESHOLD;
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(
+            json!({"ok":ok,"committee_mode":"remote","healthy_validators":healthy,"threshold":THRESHOLD}),
+        ),
+    )
 }
 
 async fn da_context(State(app): State<App>) -> impl IntoResponse {
@@ -205,11 +285,23 @@ async fn da_by_hash(State(app): State<App>, Path(hash): Path<String>) -> Result<
     ))
 }
 
-async fn require_control_header(request: Request, next: Next) -> Response {
-    if request.headers().get("x-bajillion-control") != Some(&HeaderValue::from_static("1")) {
+async fn require_control_header(State(app): State<App>, request: Request, next: Next) -> Response {
+    let mut headers = request.headers().get_all("x-bajillion-control").iter();
+    let allowed = headers.next().is_some_and(|value| match app.control_token {
+        Some(expected) => {
+            let candidate: [u8; 32] = TokenHash::digest(value.as_bytes()).into();
+            bool::from(candidate.ct_eq(&expected))
+        }
+        None => value == "1",
+    }) && headers.next().is_none();
+    if !allowed {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"demo controls require X-Bajillion-Control: 1"})),
+            Json(json!({"error":if app.control_token.is_some() {
+                "demo controls require a valid control token"
+            } else {
+                "demo controls require X-Bajillion-Control: 1"
+            }})),
         )
             .into_response();
     }
@@ -267,7 +359,7 @@ async fn crawl(
         .path_and_query()
         .ok_or(Error::Invalid("missing crawl path"))?
         .as_str();
-    let mut coordinator = app.coordinator.lock().await;
+    let coordinator = app.coordinator.lock().await;
     let publisher_info = coordinator
         .registry()
         .publishers
@@ -287,7 +379,11 @@ async fn crawl(
             let challenge = Challenge {
                 x402_version: 2,
                 resource: Resource {
-                    url: format!("{}{}", app.origin, path),
+                    url: format!(
+                        "{}{}",
+                        app.public_origin.as_deref().unwrap_or(&app.origin),
+                        path
+                    ),
                     mime_type: if upstream.is_some() {
                         "application/octet-stream"
                     } else {
@@ -410,13 +506,26 @@ fn article(name: &str, publisher: &str, page: &str) -> String {
 }
 
 async fn state(State(app): State<App>) -> impl IntoResponse {
-    let mut coordinator = app.coordinator.lock().await;
-    let balance = coordinator
-        .refresh_escrow_balance()
-        .await
-        .ok()
-        .map(|amount| amount.to_string());
-    let mut state = coordinator.state();
+    if let Ok(flight) = app.state_refresh.clone().try_lock_owned() {
+        let reader = app.coordinator.lock().await.stale_state_reader();
+        if let Some(reader) = reader {
+            let app = app.clone();
+            let _ = tokio::spawn(async move {
+                let _flight = flight;
+                let snapshot = reader.read().await;
+                let mut timing = None;
+                if snapshot.needs_forced_exit_timing() {
+                    if let Some(signer) = app.withdrawal_signers.values().next() {
+                        timing = signer.forced_exit_timing().await.ok();
+                    }
+                }
+                app.coordinator.lock().await.refresh_state(snapshot, timing);
+            })
+            .await;
+        }
+    }
+    let mut state = app.coordinator.lock().await.state();
+    state["control_token_required"] = json!(app.control_token.is_some());
     if let Some(publishers) = state["publishers"].as_array_mut() {
         for publisher in publishers {
             let proxy = publisher["id"].as_str().is_some_and(|id| {
@@ -427,26 +536,7 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
             publisher["deliveryMode"] = json!(if proxy { "proxy" } else { "mock" });
         }
     }
-    state["escrow_balance_tinybars"] = json!(balance);
     state["withdrawal_demo_enabled"] = json!(!app.withdrawal_signers.is_empty());
-    let halted = state["escrow_halted"] == true;
-    if !halted
-        && state["agents"].as_array().is_some_and(|agents| {
-            agents.iter().any(|a| {
-                a["payerEscrow"]["forcedAt"]
-                    .as_u64()
-                    .is_some_and(|at| at != 0)
-            })
-        })
-    {
-        if let Some(signer) = app.withdrawal_signers.values().next() {
-            if let Ok((chain_now, delay)) = signer.forced_exit_timing().await {
-                state["forced_exit_chain_now"] = json!(chain_now);
-                state["forced_exit_delay"] = json!(delay);
-                state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
-            }
-        }
-    }
     Json(state)
 }
 

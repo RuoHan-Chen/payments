@@ -33,6 +33,8 @@ pub struct Quote {
 pub struct Accepted {
     pub key: String,
     pub quote_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Box<Quote>>,
     pub fingerprint: Hash,
     pub agent: String,
     pub publisher: String,

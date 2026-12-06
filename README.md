@@ -39,6 +39,28 @@ Keep one gateway per data directory. Back up the epoch journal, its sibling `lan
 
 Local verification: 141 Rust tests, 24 Solidity tests, six script tests, and three SDK tests passed with no failures. The unchanged in-memory engine smoke passed all four configurations; see [the M7 verification record](PROGRESS.md#milestone-7--http-ingress-and-sender-owned-wal-lanes).
 
+### Deploy to Railway
+
+1. In Railway, choose **New Project → Deploy from GitHub repo**, select the deployment branch and keep the repository root as the service root. Railway reads `railway.json` and builds the Dockerfile. Use one replica and mount a persistent volume at **`/data`** before the first successful start.
+2. Generate a public domain under **Networking**. The start script uses `https://$RAILWAY_PUBLIC_DOMAIN` for x402 resource URLs and listens on `0.0.0.0:$PORT`. For a custom domain, set `BAJILLION_PUBLIC_ORIGIN` to its bare HTTPS origin. Internal simulator requests still go over loopback.
+3. Configure these Railway variables (put keys and tokens in secrets, not Git):
+
+   | Variables | Values |
+   |---|---|
+   | `BAJILLION_OPERATOR_KEY`, `BAJILLION_DEMO_SEED` | 32-byte hex Commonware operator key and demo identity seed; keep both unchanged with an existing journal. |
+   | `BAJILLION_ESCROW`, `BAJILLION_EVM_KEY` | Hedera Testnet escrow address and funded 32-byte hex settlement key. |
+   | `BAJILLION_PAYERS`, `BAJILLION_PAYOUTS` | Two comma-separated lists of five EVM addresses: funded payer accounts in agent order and claim recipients in publisher order (city-desk, field-notes, market-wire, science-review, tech-brief). |
+   | `BAJILLION_VALIDATOR_KEY_1`, `BAJILLION_VALIDATOR_KEY_2`, `BAJILLION_VALIDATOR_KEY_3`, `BAJILLION_VALIDATOR_ADDRESSES` | Three separate hex ECDSA keys and their comma-separated committee addresses in matching order. |
+   | `BAJILLION_VALIDATOR_CONTEXT_JSON` | The public JSON from `/api/da/context` of an isolated gateway with **identical** chain, escrow, asset, namespace, keys and registry. Pin and review it before deploying; validators do not discover their trusted configuration from incoming closes. |
+   | `BAJILLION_CONTROL_TOKEN` | A random token such as the output of `openssl rand -hex 32`. Share it privately with the judge to enable dashboard actions. It is not sent in the dashboard HTML or state. |
+   | Optional | `BAJILLION_RPC_URL` (default Hedera Testnet Hashio), `BAJILLION_ENGINE_LANES` (default four), `BAJILLION_NAMESPACE`, `BAJILLION_UPSTREAMS` (Railway-reachable origins), and `BAJILLION_ASSET` plus `BAJILLION_TOKEN_ADDRESS` for token escrow. For demo withdrawals, `BAJILLION_PAYER_KEYS` takes five matching payer keys in the same order. To enable HCS, set `BAJILLION_HCS_TOPIC_ID` and `BAJILLION_HCS_OPERATOR_ID`; set `BAJILLION_HCS_KEY` if different from the EVM key. |
+
+4. Deploy and open the HTTPS dashboard. The judge can enter the token, run a paid crawl, then click **Close Epoch** and **Claim**. HTTP clients can use the public paid crawl and evidence routes without the control token; they still need a registered payer and valid signed authorization for paid pages. The `/healthz` healthcheck requires two healthy remote validators; the entrypoint exits for Railway to restart it if the gateway exits or two validator processes stop.
+
+The entrypoint uses `/data/journal.jsonl` with sibling `lanes/` and `da/`; mount and back up the full directory as a unit. It refuses to start if the data directory is not a mount point. Use `BAJILLION_ALLOW_EPHEMERAL_DATA=1` only for disposable local smoke tests. For an escrow that has already closed epochs, restore its matching journal, WAL and DA together. A fresh journal starts at epoch 1 and cannot replace an existing settlement checkpoint. Payout addresses are part of the pinned registry; changing them on an existing deployment needs an explicit migration. The three validator processes here run on one Railway service, not under independent administration.
+
+To run the local script tests, install their dependencies with `npm ci --prefix scripts` before running `node --test scripts/*.test.mjs`.
+
 ### Quickstart: local Anvil
 
 Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq`, `curl`, and OpenSSL. From the repo root:

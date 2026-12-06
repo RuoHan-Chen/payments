@@ -38,6 +38,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
     <div class="kpi"><p class="label">Local benchmark reference</p><strong>72,976 <small>/ sec</small></strong><small>Approvals • 58,562 payments/sec through close<br><a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">payments-bench evidence ↗</a> · not gateway TPS</small></div>
   </section>
   <section class="panel" aria-labelledby="controls-heading">
+    <label id="control-access" hidden>Demo control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
     <div class="section-top"><h2 id="controls-heading">Crawl &amp; settle</h2><button class="action" id="close">Close Epoch</button></div>
     <div class="split">
       <form id="swarm" class="controls">
@@ -128,6 +129,7 @@ const scroll=el('div',null,'scroll');scroll.append(t);box.append(scroll);dst.app
 function renderRecent(rows){const dst=$('recent');if(!rows.length)return;const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
 for(const r of rows){const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{ '402 PAYMENT-REQUIRED':r.paymentRequired,'200 PAYMENT-RESPONSE':r.paymentResponse});d.className='log-item';d.dataset.key=r.paymentResponse.commitmentId;d.open=saved.has(d.dataset.key);dst.append(d)}}
 function render(s){const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
+$('control-access').hidden=!s.control_token_required;
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
 $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_address,hedera?s.hashscan_base_url+'/contract/'+s.escrow_address:null));
 $('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
@@ -147,7 +149,7 @@ async function json(url, options){const r=await fetch(url,options), data=await r
 function stateSnapshot(s){return JSON.stringify([s,s.agents.map(a=>a.payerEscrow&&canExecuteForced(s,a.payerEscrow))])}
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await json('/api/state',{cache:'no-store'}), snapshot=stateSnapshot(s);if(snapshot!==lastSnapshot){render(s);lastSnapshot=snapshot}}finally{refreshing=false}}
 function setBusy(value){busy=value;document.querySelectorAll('.action').forEach(b=>b.disabled=value||b.dataset.unavailable==='true')}
-async function run(url,body,done){if(busy)return;setBusy(true);notice('Working…');try{const headers={'X-Bajillion-Control':'1'}, options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
+async function run(url,body,done){if(busy)return;const token=$('control-access').hidden?'1':$('control-token').value;if(!token){notice('Enter the demo control token first.',true);return}setBusy(true);notice('Working…');try{const headers={'X-Bajillion-Control':token}, options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
 $('swarm').onsubmit=e=>{e.preventDefault();run('/api/simulate',{requests:Number($('count').value)},r=>r.paid+' paid crawls · '+r.elapsedMs.toFixed(1)+' ms total')};
 $('single').onsubmit=e=>{e.preventDefault();run('/api/crawl',{agentId:$('agent').value,publisherId:$('publisher').value,page:$('page').value},r=>{
 $('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Commonware Receipt::verify ✓':'Receipt unverified';

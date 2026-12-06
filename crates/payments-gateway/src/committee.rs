@@ -14,10 +14,17 @@ use secp256k1::{
     Message, PublicKey, Secp256k1, SecretKey,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, thread};
+use std::{collections::BTreeSet, thread, time::Duration};
 use tokio::task::JoinSet;
 
-const THRESHOLD: usize = 2;
+pub(crate) const THRESHOLD: usize = 2;
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Deserialize)]
+struct ValidatorHealth {
+    status: String,
+    validator_address: String,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CommitteeAttestation {
@@ -148,6 +155,33 @@ impl RemoteCommittee {
         self.validators
             .each_ref()
             .map(|(address, _)| display_hex(address))
+    }
+
+    pub(crate) async fn healthy_validators(&self) -> usize {
+        let mut probes = JoinSet::new();
+        for (address, base) in &self.validators {
+            let address = display_hex(address);
+            let request = self
+                .client
+                .get(validator_endpoint(base, "health"))
+                .timeout(HEALTH_TIMEOUT);
+            probes.spawn(async move {
+                let health = request
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<ValidatorHealth>()
+                    .await?;
+                Ok::<_, reqwest::Error>(
+                    health.status == "ok" && health.validator_address == address,
+                )
+            });
+        }
+        let mut healthy = 0;
+        while let Some(probe) = probes.join_next().await {
+            healthy += usize::from(matches!(probe, Ok(Ok(true))));
+        }
+        healthy
     }
 
     pub(crate) fn accepts_attestation(&self, attestation: &CommitteeAttestation) -> bool {

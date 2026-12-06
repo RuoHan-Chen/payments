@@ -10,6 +10,7 @@ use payments_gateway::{
     da::DaCloseBundle,
     display_hex,
     http::{router, App},
+    journal::{Event, Journal},
     merkle::keccak,
     parse_hex,
     proxy::Upstreams,
@@ -29,7 +30,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     task::Poll,
@@ -295,6 +296,84 @@ async fn missing_pending_audit_topic_does_not_block_receipts_or_prior_claims() {
 #[tokio::test]
 async fn failing_pending_audit_does_not_block_receipts_or_prior_claims() {
     check_pending_audit_restart(true).await;
+}
+
+#[tokio::test]
+async fn healthz_reports_local_health_and_caches_remote_quorum() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let local = coordinator(&root.path().join("local.jsonl"), settlement.clone());
+    let (origin, gateway) = serve(local).await;
+    let client = Client::new();
+    let response = client
+        .get(format!("{origin}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap()["ok"], true);
+    gateway.abort();
+
+    let addresses = [[1; 20], [2; 20], [3; 20]];
+    let mut urls = Vec::new();
+    let mut validators = Vec::new();
+    let probes = Arc::new(AtomicUsize::new(0));
+    for address in addresses {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        urls.push(format!(
+            "http://{}/committee",
+            listener.local_addr().unwrap()
+        ));
+        let probes = probes.clone();
+        validators.push(tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/committee/health",
+                axum::routing::get(move || async move {
+                    probes.fetch_add(1, Ordering::Relaxed);
+                    axum::Json(json!({"status":"ok","validator_address":display_hex(&address)}))
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        }));
+    }
+    let stopped = validators.pop().unwrap();
+    stopped.abort();
+    let _ = stopped.await;
+
+    let remote = coordinator(&root.path().join("remote.jsonl"), settlement).with_remote_committee(
+        RemoteCommittee::new(addresses, [&urls[0], &urls[1], &urls[2]]).unwrap(),
+    );
+    let (origin, gateway) = serve(remote).await;
+    let health = || async {
+        let response = client
+            .get(format!("{origin}/healthz"))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let (first, second) = tokio::join!(health(), health());
+    for (status, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["healthy_validators"], 2);
+    }
+    assert_eq!(probes.load(Ordering::Relaxed), 2);
+
+    let stopped = validators.pop().unwrap();
+    stopped.abort();
+    let _ = stopped.await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (status, body) = health().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["healthy_validators"], 1);
+    assert_eq!(probes.load(Ordering::Relaxed), 3);
+    gateway.abort();
+    validators.pop().unwrap().abort();
 }
 
 #[tokio::test]
@@ -1129,6 +1208,103 @@ async fn interrupted_refresh_only_discards_capacity_after_epoch_transition() {
 }
 
 #[tokio::test]
+async fn unpaid_quote_spam_does_not_evict_quotes_or_grow_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.jsonl");
+    let settlement = || {
+        Arc::new(MockSettlementAdapter::new(
+            NetworkInfo::new(31337, [1; 20]),
+            1_000,
+        ))
+    };
+    let mut c = coordinator(&path, settlement());
+    c.recover().await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let oldest = c.quote("city-desk", "/page").unwrap();
+    for _ in 0..4096 {
+        c.quote("city-desk", "/page").unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(c);
+    let mut c = coordinator(&path, settlement());
+    c.recover().await.unwrap();
+    let retry = auth(oldest, "first");
+    let mut accepted = c.accept("city-desk", "/page", "", retry.clone()).unwrap();
+    drop(c);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let restarted = coordinator(&path, settlement());
+    assert_eq!(restarted.state()["recent_crawls"][0]["path"], "/page");
+    drop(restarted);
+
+    let legacy = tempfile::tempdir().unwrap();
+    let legacy_path = legacy.path().join("journal.jsonl");
+    let (journal, events) = Journal::open(&path).unwrap();
+    drop(journal);
+    let (mut journal, _) = Journal::open(&legacy_path).unwrap();
+    journal.append(&events[0]).unwrap();
+    journal
+        .append(&Event::Quoted(*accepted.quote.take().unwrap()))
+        .unwrap();
+    journal.append(&Event::Accepted(accepted.clone())).unwrap();
+    drop(journal);
+    let mut restarted = coordinator(&legacy_path, settlement());
+    assert_eq!(
+        restarted
+            .accept("city-desk", "/page", "", retry)
+            .unwrap()
+            .payment_response,
+        accepted.payment_response
+    );
+    assert_eq!(restarted.state()["recent_crawls"][0]["path"], "/page");
+}
+
+#[tokio::test]
+async fn stateless_quote_rejects_a_tampered_token_terms_or_path() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), settlement);
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page?example=original").unwrap();
+    let mut changed = quote.clone();
+    let last = changed.extra.quote_id.pop().unwrap();
+    changed
+        .extra
+        .quote_id
+        .push(if last == '0' { '1' } else { '0' });
+    let mut more_time = quote.clone();
+    more_time.extra.expires_at += 1;
+    for (page, terms) in [
+        ("/page?example=original", changed),
+        ("/page?example=original", more_time),
+        ("/page?example=changed", quote.clone()),
+    ] {
+        assert!(matches!(
+            c.accept("city-desk", page, "", auth(terms, "same-idempotency-key")),
+            Err(Error::Invalid("invalid quote token"))
+        ));
+    }
+    c.accept(
+        "city-desk",
+        "/page?example=original",
+        "",
+        auth(quote.clone(), "same-idempotency-key"),
+    )
+    .unwrap();
+    assert!(matches!(
+        c.accept(
+            "city-desk",
+            "/page?example=original",
+            "",
+            auth(quote, "different-key")
+        ),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
 async fn balance_outage_at_startup_preserves_existing_receipt_retries() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("journal.jsonl");
@@ -1165,6 +1341,7 @@ async fn balance_outage_at_startup_preserves_existing_receipt_retries() {
 #[derive(Clone, Copy)]
 enum BalanceRead {
     Available,
+    Gated,
     Pending,
     Unavailable,
 }
@@ -1173,6 +1350,9 @@ struct ControlledBalance {
     mock: MockSettlementAdapter,
     payers: BTreeMap<Address, PayerEscrow>,
     mode: Mutex<BalanceRead>,
+    balance_reads: AtomicUsize,
+    balance_started: tokio::sync::Notify,
+    allow_balance: tokio::sync::Semaphore,
     halted: AtomicBool,
     close_unavailable: AtomicBool,
 }
@@ -1183,6 +1363,9 @@ impl ControlledBalance {
             mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 10),
             payers: BTreeMap::new(),
             mode: Mutex::new(BalanceRead::Available),
+            balance_reads: AtomicUsize::new(0),
+            balance_started: tokio::sync::Notify::new(),
+            allow_balance: tokio::sync::Semaphore::new(0),
             halted: AtomicBool::new(false),
             close_unavailable: AtomicBool::new(false),
         }
@@ -1215,9 +1398,15 @@ impl SettlementAdapter for ControlledBalance {
     }
 
     async fn escrow_balance(&self) -> Result<u64> {
+        self.balance_reads.fetch_add(1, Ordering::Relaxed);
         let mode = *self.mode.lock().unwrap();
         match mode {
             BalanceRead::Available => self.mock.escrow_balance().await,
+            BalanceRead::Gated => {
+                self.balance_started.notify_one();
+                self.allow_balance.acquire().await.unwrap().forget();
+                self.mock.escrow_balance().await
+            }
             BalanceRead::Pending => std::future::pending().await,
             BalanceRead::Unavailable => Err(Error::Settlement("balance unavailable".into())),
         }
@@ -1234,6 +1423,74 @@ impl SettlementAdapter for ControlledBalance {
     fn network_info(&self) -> &NetworkInfo {
         self.mock.network_info()
     }
+}
+
+#[tokio::test]
+async fn public_state_refresh_is_throttled_and_does_not_block_paid_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(ControlledBalance::new());
+    let c = coordinator(&root.path().join("journal.jsonl"), settlement.clone());
+    let (origin, app) = serve(c).await;
+    let startup_reads = settlement.balance_reads.load(Ordering::Relaxed);
+    *settlement.mode.lock().unwrap() = BalanceRead::Gated;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let state_url = format!("{origin}/api/state");
+    let first = tokio::spawn({
+        let request = client.get(&state_url);
+        async move { request.send().await.unwrap().error_for_status().unwrap() }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        settlement.balance_started.notified(),
+    )
+    .await
+    .unwrap();
+
+    for _ in 0..3 {
+        let state: Value = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["escrow_balance_tinybars"], "10");
+    }
+    let paid: Value = client
+        .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paid["receiptVerified"], true);
+    settlement.allow_balance.add_permits(1);
+    first.await.unwrap();
+    for _ in 0..3 {
+        let state: Value = client
+            .get(&state_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["stats"]["accepted"], 1);
+    }
+    assert_eq!(
+        settlement.balance_reads.load(Ordering::Relaxed),
+        startup_reads + 1
+    );
+    app.abort();
 }
 
 #[tokio::test]
@@ -1487,6 +1744,75 @@ async fn control_posts_require_the_dashboard_header() {
         "SKIPPED_EMPTY"
     );
     app.abort();
+}
+
+#[tokio::test]
+async fn public_controls_require_token_and_crawls_advertise_https() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), mock);
+    c.recover().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let token = "test-only-control-token-with-32-characters";
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_public_origin("https://gateway.example/")
+    .unwrap()
+    .with_control_token(token)
+    .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
+    let client = Client::new();
+    let paid_route = format!("{origin}/api/crawl");
+    let body = json!({"agentId":"agent","publisherId":"city-desk","page":"today"});
+    for denied in ["1", "incorrect"] {
+        let response = client
+            .post(&paid_route)
+            .header("X-Bajillion-Control", denied)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let paid: Value = client
+        .post(&paid_route)
+        .header("X-Bajillion-Control", token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paid["receiptVerified"], true);
+    assert_eq!(
+        paid["paymentRequired"]["resource"]["url"],
+        "https://gateway.example/crawl/city-desk/today"
+    );
+    let close: Value = client
+        .post(format!("{origin}/api/epochs/close"))
+        .header("X-Bajillion-Control", token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(close["status"], "ROOT_COMMITTED");
+    server.abort();
 }
 
 #[tokio::test]
@@ -2547,6 +2873,7 @@ async fn anvil_publish_and_claim() {
         .contains("forced withdrawal pending"));
     rpc(&client, &url, "evm_increaseTime", json!([60])).await;
     rpc(&client, &url, "evm_mine", json!([])).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let after: Value = payer_state()
         .await
         .unwrap()

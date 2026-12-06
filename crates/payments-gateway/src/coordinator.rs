@@ -38,6 +38,7 @@ use std::{
 
 pub type PaymentReceipt = Receipt<PublicKey, PublicKey, Digest, u64>;
 const QUOTE_LIFETIME: u64 = 60;
+const STATE_REFRESH_TTL: Duration = Duration::from_secs(5);
 pub const DEFAULT_ENGINE_LANES: usize = 4;
 
 pub(crate) enum Admission {
@@ -118,17 +119,21 @@ pub struct Coordinator {
     namespace_bytes: Vec<u8>,
     config: Config,
     operator: PrivateKey,
+    quote_mac_key: Hash,
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
     payer_escrow: BTreeMap<Address, PayerEscrow>,
+    escrow_revision: u64,
+    state_refreshed_at: Option<Instant>,
+    forced_exit_timing: Option<(u64, u64)>,
     escrow_halted: bool,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
     audit_attempt: Option<AuditAttempt>,
     audit_records: BTreeMap<u64, AuditRecord>,
     committee: Option<ValidatorCommittee>,
-    remote_committee: Option<RemoteCommittee>,
+    remote_committee: Option<Arc<RemoteCommittee>>,
     committee_records: BTreeMap<u64, CommitteeAttestation>,
     epoch: u64,
     phase: Phase,
@@ -137,7 +142,7 @@ pub struct Coordinator {
     manifest: Option<Manifest>,
     history: CloseHistory,
     claims: Claims,
-    quotes: BTreeMap<String, Quote>,
+    legacy_quotes: BTreeMap<String, Quote>,
     used_quotes: BTreeSet<String>,
     accepted: BTreeMap<String, Accepted>,
     last_paid_key: Option<String>,
@@ -233,6 +238,14 @@ impl Coordinator {
             }
         }
         let network = settlement.network_info();
+        let quote_mac_key = Hash256::new()
+            .chain_update(b"bajillion-quote-mac-v1")
+            .chain_update(operator.encode())
+            .chain_update(digest(namespace))
+            .chain_update(network.chain_id.to_be_bytes())
+            .chain_update(network.escrow)
+            .finalize()
+            .into();
         let config = Config {
             registry,
             operator: key_bytes(&operator.public_key()),
@@ -249,10 +262,14 @@ impl Coordinator {
             namespace_bytes: namespace.to_vec(),
             config,
             operator,
+            quote_mac_key,
             namespace: Namespace::new(namespace),
             settlement,
             cached_unallocated_escrow: None,
             payer_escrow: BTreeMap::new(),
+            escrow_revision: 0,
+            state_refreshed_at: None,
+            forced_exit_timing: None,
             escrow_halted: false,
             open_epoch_accrued: 0,
             audit,
@@ -268,7 +285,7 @@ impl Coordinator {
             manifest: None,
             history: BTreeMap::new(),
             claims: BTreeMap::new(),
-            quotes: BTreeMap::new(),
+            legacy_quotes: BTreeMap::new(),
             used_quotes: BTreeSet::new(),
             accepted: BTreeMap::new(),
             last_paid_key: None,
@@ -294,6 +311,18 @@ impl Coordinator {
                 config: this.config.clone(),
             })?;
         } else {
+            let legacy_paid_quotes: BTreeSet<String> =
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Accepted(record) => Some(record.quote_id.as_str()),
+                        _ => None,
+                    })
+                    .chain(recovery.records.iter().flatten().filter_map(|record| {
+                        record.metadata.get("quote_id").and_then(Value::as_str)
+                    }))
+                    .map(str::to_owned)
+                    .collect();
             let mut events = events.into_iter();
             if !matches!(events.next(), Some(Event::Open { epoch: FIRST_EPOCH, config }) if this.matches_journal_config(&config))
             {
@@ -302,6 +331,11 @@ impl Coordinator {
                 ));
             }
             for event in events {
+                if let Event::Quoted(quote) = &event {
+                    if !legacy_paid_quotes.contains(&quote.accepted.extra.quote_id) {
+                        continue;
+                    }
+                }
                 if let Event::Frozen { epoch, lane_cutoff } = &event {
                     if let Some(cutoff) = lane_cutoff {
                         recovery.validate_cutoff(*epoch, cutoff)?;
@@ -315,6 +349,7 @@ impl Coordinator {
             if matches!(this.phase, Phase::Open) {
                 this.replay_wal(wal_epochs.remove(&this.epoch), &recovery)?;
             }
+            this.legacy_quotes.clear();
             if !wal_epochs.is_empty() {
                 return Err(Error::Conflict(
                     "lane WAL contains records outside journal epochs",
@@ -355,11 +390,14 @@ impl Coordinator {
                     "WAL record belongs to a different sender lane",
                 ));
             }
-            let quote = self
-                .quotes
-                .get(&record.quote_id)
+            let quote = record
+                .quote
+                .as_deref()
+                .or_else(|| self.legacy_quotes.get(&record.quote_id))
                 .ok_or(Error::Conflict("WAL quote missing"))?;
-            if quote.accepted.extra.publisher_id != record.publisher
+            if quote.accepted.extra.quote_id != record.quote_id
+                || quote.accepted.extra.epoch != self.epoch
+                || quote.accepted.extra.publisher_id != record.publisher
                 || quote.accepted.amount != record.amount.to_string()
             {
                 return Err(Error::Conflict("WAL record does not match quote"));
@@ -540,8 +578,12 @@ impl Coordinator {
     }
 
     pub fn with_remote_committee(mut self, committee: RemoteCommittee) -> Self {
-        self.remote_committee = Some(committee);
+        self.remote_committee = Some(Arc::new(committee));
         self
+    }
+
+    pub(crate) fn remote_committee(&self) -> Option<Arc<RemoteCommittee>> {
+        self.remote_committee.clone()
     }
 
     pub async fn attest_challenge(
@@ -599,7 +641,7 @@ impl Coordinator {
         (latest, previous)
     }
 
-    pub fn quote(&mut self, publisher: &str, page: &str) -> Result<Requirements> {
+    pub fn quote(&self, publisher: &str, page: &str) -> Result<Requirements> {
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
         }
@@ -608,8 +650,7 @@ impl Coordinator {
             .publishers
             .get(publisher)
             .ok_or(Error::NotFound("publisher"))?;
-        let quote_id = hex::encode(rand::random::<[u8; 16]>());
-        let accepted = Requirements {
+        let mut accepted = Requirements {
             scheme: x402::SCHEME.into(),
             network: x402::NETWORK.into(),
             asset: self.settlement.network_info().asset.clone(),
@@ -618,18 +659,13 @@ impl Coordinator {
             max_timeout_seconds: QUOTE_LIFETIME,
             extra: QuoteDetails {
                 binding: x402::BINDING.into(),
-                quote_id: quote_id.clone(),
+                quote_id: String::new(),
                 epoch: self.epoch,
                 expires_at: now() + QUOTE_LIFETIME,
                 publisher_id: publisher.into(),
             },
         };
-        let quote = Quote {
-            accepted: accepted.clone(),
-            page: page.into(),
-        };
-        self.journal.append(&Event::Quoted(quote.clone()))?;
-        self.quotes.insert(quote_id, quote);
+        x402::seal_quote(&self.quote_mac_key, page, &mut accepted)?;
         Ok(accepted)
     }
 
@@ -695,15 +731,8 @@ impl Coordinator {
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
         }
-        let quote = self
-            .quotes
-            .get(&payload.quote_id)
-            .ok_or(Error::Invalid("unknown quote"))?;
-        if auth.accepted != quote.accepted
-            || publisher != quote.accepted.extra.publisher_id
-            || page_path != quote.page
-            || self.epoch != quote.accepted.extra.epoch
-            || quote.accepted.extra.expires_at <= now()
+        if publisher != auth.accepted.extra.publisher_id
+            || self.epoch != auth.accepted.extra.epoch
             || self.used_quotes.contains(&payload.quote_id)
             || self
                 .pending
@@ -714,6 +743,13 @@ impl Coordinator {
                 "quote does not match the page or is expired or used",
             ));
         }
+        x402::verify_quote(
+            &self.quote_mac_key,
+            page_path,
+            &auth.accepted,
+            &payload.quote_id,
+            now(),
+        )?;
         let (publisher_info, amount) = self
             .registry()
             .publishers
@@ -764,6 +800,10 @@ impl Coordinator {
         let record = Accepted {
             key: payload.idempotency_key.clone(),
             quote_id: payload.quote_id.clone(),
+            quote: Some(Box::new(Quote {
+                accepted: auth.accepted.clone(),
+                page: page_path.into(),
+            })),
             fingerprint,
             agent: payload.agent_id.clone(),
             publisher: publisher.into(),
@@ -870,8 +910,9 @@ impl Coordinator {
 
     fn record(&mut self, record: Accepted, approved: Arc<Approved>, accrued: u128) {
         self.open_epoch_accrued = accrued;
+        let legacy_quote = self.legacy_quotes.remove(&record.quote_id);
         if let (Some(quote), Ok(response)) = (
-            self.quotes.get(&record.quote_id),
+            record.quote.as_deref().or(legacy_quote.as_ref()),
             x402::decode::<PaymentResponse>(&record.payment_response),
         ) {
             if self.recent_crawls.len() == 10 {
@@ -1371,12 +1412,13 @@ impl Coordinator {
         self.open_epoch_accrued = 0;
         self.cached_unallocated_escrow = None;
         self.payer_escrow.clear();
+        self.invalidate_state_refresh();
         self.audit_attempt = None;
         self.phase = Phase::Open;
         self.senders.clear();
         self.frozen_rows = None;
         self.matrix.clear();
-        self.quotes.clear();
+        self.legacy_quotes.clear();
         self.used_quotes.clear();
     }
 
@@ -1394,14 +1436,14 @@ impl Coordinator {
                 if matches!(self.phase, Phase::Open)
                     && quote.accepted.extra.epoch == self.epoch =>
             {
-                self.quotes
+                self.legacy_quotes
                     .insert(quote.accepted.extra.quote_id.clone(), quote);
             }
             Event::Accepted(record)
                 if matches!(self.phase, Phase::Open)
                     && !self.accepted.contains_key(&record.key)
                     && !self.used_quotes.contains(&record.quote_id)
-                    && self.quotes.contains_key(&record.quote_id) =>
+                    && self.legacy_quotes.contains_key(&record.quote_id) =>
             {
                 let accrued = self
                     .open_epoch_accrued
@@ -1587,6 +1629,7 @@ impl Coordinator {
                 self.paid(epoch, payout.publisher, hash.clone())?;
             }
             hashes.insert(hash);
+            let _ = self.refresh_escrow_balance().await;
         }
         Ok(hashes.into_iter().collect())
     }
@@ -1602,40 +1645,66 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        let balance = match self.settlement.escrow_halted().await {
-            Ok(halted) => {
-                self.escrow_halted |= halted;
-                self.read_escrow_snapshot().await
-            }
-            Err(error) => Err(error),
-        };
-        self.cached_unallocated_escrow = balance.as_ref().ok().copied();
-        if balance.is_err() {
-            self.payer_escrow.clear();
-        }
-        balance
+        self.invalidate_state_refresh();
+        let snapshot = self.escrow_reader().read().await;
+        self.apply_escrow_snapshot(snapshot)
     }
 
-    async fn read_escrow_snapshot(&mut self) -> Result<u64> {
-        let balance = self.settlement.escrow_balance().await?;
-        self.payer_escrow = self.read_payer_escrow(balance).await?;
-        Ok(balance)
+    fn invalidate_state_refresh(&mut self) {
+        self.escrow_revision = self.escrow_revision.wrapping_add(1);
+        self.state_refreshed_at = None;
+        self.forced_exit_timing = None;
+    }
+
+    fn escrow_reader(&self) -> EscrowReader {
+        EscrowReader {
+            revision: self.escrow_revision,
+            settlement: self.settlement.clone(),
+            payers: self
+                .registry()
+                .agents
+                .values()
+                .map(|a| a.payer_address)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn stale_state_reader(&self) -> Option<EscrowReader> {
+        if self
+            .state_refreshed_at
+            .is_some_and(|at| at.elapsed() < STATE_REFRESH_TTL)
+        {
+            return None;
+        }
+        Some(self.escrow_reader())
+    }
+
+    pub(crate) fn refresh_state(&mut self, snapshot: EscrowSnapshot, timing: Option<(u64, u64)>) {
+        if snapshot.revision == self.escrow_revision {
+            let _ = self.apply_escrow_snapshot(snapshot);
+            self.state_refreshed_at = Some(Instant::now());
+            self.forced_exit_timing = timing.filter(|_| !self.escrow_halted);
+        }
+    }
+
+    fn apply_escrow_snapshot(&mut self, snapshot: EscrowSnapshot) -> Result<u64> {
+        self.escrow_halted |= snapshot.halted;
+        match snapshot.balances {
+            Ok((balance, payers)) => {
+                self.cached_unallocated_escrow = Some(balance);
+                self.payer_escrow = payers;
+                Ok(balance)
+            }
+            Err(error) => {
+                self.cached_unallocated_escrow = None;
+                self.payer_escrow.clear();
+                Err(error)
+            }
+        }
     }
 
     async fn read_payer_escrow(&self, mock_balance: u64) -> Result<BTreeMap<Address, PayerEscrow>> {
-        let mut payers = BTreeMap::new();
-        for agent in self.registry().agents.values() {
-            let payer = agent.payer_address;
-            let funding = self.settlement.payer_escrow(payer).await?;
-            payers.insert(
-                payer,
-                funding.unwrap_or(PayerEscrow {
-                    balance: mock_balance,
-                    ..PayerEscrow::default()
-                }),
-            );
-        }
-        Ok(payers)
+        self.escrow_reader().read_payers(mock_balance).await
     }
 
     pub fn state(&self) -> Value {
@@ -1673,7 +1742,7 @@ impl Coordinator {
             .as_ref()
             .map(|engine| engine.stats())
             .unwrap_or_default();
-        json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
+        let mut state = json!({"epoch":self.epoch,"engine_mode":"sharded-lanes-wal","engine_lanes":lanes.len(),
         "engine_lane_stats":lanes.iter().enumerate().map(|(lane, sequence)| json!({"lane":lane,"admitted":sequence,"wal_sequence":sequence})).collect::<Vec<_>>(),
         "phase":match self.phase {
             Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
@@ -1685,14 +1754,74 @@ impl Coordinator {
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
-        "asset":network.asset,
+        "asset":network.asset,"escrow_balance_tinybars":self.cached_unallocated_escrow.map(|amount| amount.to_string()),
         "escrow_halted":self.escrow_halted,
         "verifier_mode":if self.committee.is_some() || self.remote_committee.is_some() {"committee-2-of-3"} else {"operator"},
         "committee_mode":if self.remote_committee.is_some() {"remote"} else {"local"},
-        "committee_validators":self.remote_committee.as_ref().map(RemoteCommittee::addresses)
+        "committee_validators":self.remote_committee.as_deref().map(RemoteCommittee::addresses)
             .or_else(|| self.committee.as_ref().map(ValidatorCommittee::addresses)).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
-        "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
+        "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}});
+        if let Some((chain_now, delay)) = self.forced_exit_timing {
+            state["forced_exit_chain_now"] = json!(chain_now);
+            state["forced_exit_delay"] = json!(delay);
+            state["forced_exit_cutoff"] = json!(chain_now.checked_sub(delay));
+        }
+        state
+    }
+}
+
+pub(crate) struct EscrowReader {
+    revision: u64,
+    settlement: Arc<dyn SettlementAdapter>,
+    payers: BTreeSet<Address>,
+}
+
+pub(crate) struct EscrowSnapshot {
+    revision: u64,
+    halted: bool,
+    balances: Result<(u64, BTreeMap<Address, PayerEscrow>)>,
+}
+
+impl EscrowSnapshot {
+    pub(crate) fn needs_forced_exit_timing(&self) -> bool {
+        !self.halted
+            && self
+                .balances
+                .as_ref()
+                .is_ok_and(|(_, payers)| payers.values().any(|payer| payer.forced_at != 0))
+    }
+}
+
+impl EscrowReader {
+    pub(crate) async fn read(&self) -> EscrowSnapshot {
+        let mut halted = false;
+        let balances = async {
+            halted = self.settlement.escrow_halted().await?;
+            let balance = self.settlement.escrow_balance().await?;
+            Ok((balance, self.read_payers(balance).await?))
+        }
+        .await;
+        EscrowSnapshot {
+            revision: self.revision,
+            halted,
+            balances,
+        }
+    }
+
+    async fn read_payers(&self, mock_balance: u64) -> Result<BTreeMap<Address, PayerEscrow>> {
+        let mut payers = BTreeMap::new();
+        for &payer in &self.payers {
+            let funding = self.settlement.payer_escrow(payer).await?;
+            payers.insert(
+                payer,
+                funding.unwrap_or(PayerEscrow {
+                    balance: mock_balance,
+                    ..PayerEscrow::default()
+                }),
+            );
+        }
+        Ok(payers)
     }
 }
 
