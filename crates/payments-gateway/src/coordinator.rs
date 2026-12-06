@@ -1,5 +1,7 @@
 use crate::{
     audit::{close_message, AuditAttempt, AuditRecord},
+    challenge::{simulate_omission_challenge, OmissionReport},
+    committee::{CommitteeAttestation, ValidatorCommittee},
     display_hex,
     journal::{Accepted, Config, Event, Journal, Quote},
     merkle,
@@ -18,7 +20,7 @@ use commonware_cryptography::{
 use payments_client::{Namespace, FIRST_EPOCH};
 use payments_commonware::approval::{
     admit_and_countersign, assemble_close, check_close, genesis_checkpoint, request_matches,
-    verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedRequest,
+    verify_request, Approved, CloseCheckpoint, Map, SenderState, SignedClose, SignedRequest,
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256 as Hash256};
@@ -60,10 +62,13 @@ pub struct Coordinator {
     namespace: Namespace,
     settlement: Arc<dyn SettlementAdapter>,
     cached_unallocated_escrow: Option<u64>,
+    escrow_halted: bool,
     open_epoch_accrued: u128,
     audit: Arc<dyn AuditSink>,
     audit_attempt: Option<AuditAttempt>,
     audit_records: BTreeMap<u64, AuditRecord>,
+    committee: Option<ValidatorCommittee>,
+    committee_records: BTreeMap<u64, CommitteeAttestation>,
     epoch: u64,
     phase: Phase,
     checkpoint: CloseCheckpoint,
@@ -74,6 +79,7 @@ pub struct Coordinator {
     quotes: BTreeMap<String, Quote>,
     used_quotes: BTreeSet<String>,
     accepted: BTreeMap<String, Accepted>,
+    last_paid_key: Option<String>,
     senders: BTreeMap<PublicKey, Approved>,
     spent: BTreeMap<String, u64>,
     matrix: BTreeMap<(String, String), (u64, u64)>,
@@ -117,10 +123,13 @@ impl Coordinator {
             namespace: Namespace::new(namespace),
             settlement,
             cached_unallocated_escrow: None,
+            escrow_halted: false,
             open_epoch_accrued: 0,
             audit,
             audit_attempt: None,
             audit_records: BTreeMap::new(),
+            committee: None,
+            committee_records: BTreeMap::new(),
             epoch: FIRST_EPOCH,
             phase: Phase::Open,
             checkpoint: genesis_checkpoint(),
@@ -131,6 +140,7 @@ impl Coordinator {
             quotes: BTreeMap::new(),
             used_quotes: BTreeSet::new(),
             accepted: BTreeMap::new(),
+            last_paid_key: None,
             senders: BTreeMap::new(),
             spent: BTreeMap::new(),
             matrix: BTreeMap::new(),
@@ -166,6 +176,28 @@ impl Coordinator {
 
     pub fn registry(&self) -> &Registry {
         &self.config.registry
+    }
+
+    pub fn with_committee(mut self, committee: ValidatorCommittee) -> Self {
+        self.committee = Some(committee);
+        self
+    }
+
+    pub fn simulate_omission(&self) -> Result<OmissionReport> {
+        let accepted = self
+            .last_paid_key
+            .as_ref()
+            .and_then(|key| self.accepted.get(key))
+            .ok_or(Error::NotFound("paid receipt"))?;
+        let bytes = x402::unbase64(&accepted.receipt_b64, x402::MAX_REQUEST)?;
+        let receipt = PaymentReceipt::decode_cfg(Copying(&bytes), &())
+            .map_err(|_| Error::Conflict("could not decode paid receipt for simulation"))?;
+        let rows = if receipt.state.epoch == self.epoch {
+            self.close_rows()
+        } else {
+            vec![]
+        };
+        simulate_omission_challenge(receipt, rows, &self.operator, &self.namespace)
     }
     pub fn operator_key(&self) -> PublicKey {
         self.operator.public_key()
@@ -245,6 +277,9 @@ impl Coordinator {
                     "idempotency key was already used for a different request",
                 ))
             };
+        }
+        if self.escrow_halted {
+            return Err(Error::Conflict("escrow is halted"));
         }
         if !matches!(self.phase, Phase::Open) {
             return Err(Error::Conflict("epoch admissions are frozen"));
@@ -398,6 +433,7 @@ impl Coordinator {
         self.senders
             .insert(approved.state.account.clone(), approved);
         self.used_quotes.insert(record.quote_id.clone());
+        self.last_paid_key = Some(record.key.clone());
         self.accepted.insert(record.key.clone(), record);
     }
 
@@ -407,21 +443,31 @@ impl Coordinator {
         Ok(())
     }
 
-    fn build_close(&self) -> Result<(Manifest, CloseCheckpoint)> {
-        let rows = self
-            .senders
+    fn close_rows(&self) -> Vec<Row<PublicKey, u64>> {
+        self.senders
             .values()
             .map(|approved| Row {
                 account: approved.state.account.clone(),
                 payments: approved.payments.clone(),
                 signature: approved.signature.clone(),
             })
-            .collect();
-        let signed = assemble_close(self.epoch, rows, &self.operator, &self.namespace)
-            .map_err(|_| Error::Conflict("Commonware close assembly failed"))?
-            .close;
+            .collect()
+    }
+
+    fn signed_close(&self) -> Result<SignedClose> {
+        Ok(assemble_close(
+            self.epoch,
+            self.close_rows(),
+            &self.operator,
+            &self.namespace,
+        )
+        .map_err(|_| Error::Conflict("Commonware close assembly failed"))?
+        .close)
+    }
+
+    fn validate_close(&self, signed: &SignedClose) -> Result<(Manifest, CloseCheckpoint)> {
         let next = check_close(
-            &signed,
+            signed,
             &self.namespace,
             &self.operator_key(),
             &self.checkpoint,
@@ -528,7 +574,7 @@ impl Coordinator {
             self.freeze()?;
         }
         if matches!(self.phase, Phase::Frozen) {
-            let (manifest, next) = self.build_close()?;
+            let (manifest, next) = self.validate_close(&self.signed_close()?)?;
             self.journal.append(&Event::Validated {
                 manifest: manifest.clone(),
             })?;
@@ -541,6 +587,11 @@ impl Coordinator {
             .clone()
             .ok_or(Error::Conflict("missing validated manifest"))?;
         let published = self.settlement.query_epoch_root(self.epoch).await?;
+        let proof = if published.is_none() {
+            self.committee_proof(&manifest)?
+        } else {
+            vec![]
+        };
         if published.is_none() || self.audit_attempt.is_some() {
             self.audit_close(&manifest).await?;
         }
@@ -554,14 +605,17 @@ impl Coordinator {
             if matches!(self.phase, Phase::Validated) {
                 self.submitted(None)?;
             }
-            match self.settlement.publish_close(&manifest).await {
+            match self.settlement.publish_close(&manifest, &proof).await {
                 Ok(hash) => hash,
                 Err(error) => match self.settlement.query_epoch_root(self.epoch).await? {
                     Some(close) => {
                         matches_published(&manifest, &close)?;
                         close.tx_hash
                     }
-                    None => return Err(error.into()),
+                    None => {
+                        let _ = self.refresh_escrow_balance().await;
+                        return Err(error.into());
+                    }
                 },
             }
         };
@@ -574,6 +628,32 @@ impl Coordinator {
         self.open_next()?;
         let _ = self.refresh_escrow_balance().await;
         Ok(Some((manifest, hash)))
+    }
+
+    fn committee_proof(&mut self, manifest: &Manifest) -> Result<Vec<u8>> {
+        if let Some(committee) = self.committee.as_ref().filter(|committee| {
+            !self
+                .committee_records
+                .get(&self.epoch)
+                .is_some_and(|attestation| committee.accepts_attestation(attestation))
+        }) {
+            let signed = self.signed_close()?;
+            let attestation =
+                committee.attest_close(self.settlement.network_info(), manifest, || {
+                    self.validate_close(&signed).map(|(manifest, _)| manifest)
+                })?;
+            self.journal.append(&Event::CommitteeAttested {
+                epoch: self.epoch,
+                attestation: attestation.clone(),
+            })?;
+            self.committee_records.insert(self.epoch, attestation);
+        }
+        let Some(attestation) = self.committee_records.get(&self.epoch) else {
+            return Ok(vec![]);
+        };
+        let proof = &attestation.verifier_proof_hex;
+        hex::decode(proof.trim_start_matches("0x"))
+            .map_err(|_| Error::Conflict("invalid journaled committee proof"))
     }
 
     async fn audit_close(&mut self, manifest: &Manifest) -> std::result::Result<(), CloseError> {
@@ -702,7 +782,7 @@ impl Coordinator {
                 self.phase = Phase::Frozen
             }
             Event::Validated { manifest } if matches!(self.phase, Phase::Frozen) => {
-                let (rebuilt, next) = self.build_close()?;
+                let (rebuilt, next) = self.validate_close(&self.signed_close()?)?;
                 if manifest != rebuilt {
                     return Err(Error::Conflict(
                         "journaled manifest differs from recovered close",
@@ -735,6 +815,12 @@ impl Coordinator {
                         }) =>
             {
                 self.audit_records.insert(epoch, record);
+            }
+            Event::CommitteeAttested { epoch, attestation }
+                if epoch == self.epoch
+                    && matches!(self.phase, Phase::Validated | Phase::Submitted) =>
+            {
+                self.committee_records.insert(epoch, attestation);
             }
             Event::Submitted { epoch, .. }
                 if epoch == self.epoch
@@ -863,7 +949,13 @@ impl Coordinator {
     }
 
     pub async fn refresh_escrow_balance(&mut self) -> Result<u64> {
-        let balance = self.settlement.escrow_balance().await;
+        let balance = match self.settlement.escrow_halted().await {
+            Ok(halted) => {
+                self.escrow_halted |= halted;
+                self.settlement.escrow_balance().await
+            }
+            Err(error) => Err(error),
+        };
         self.cached_unallocated_escrow = balance.as_ref().ok().copied();
         balance
     }
@@ -891,7 +983,8 @@ impl Coordinator {
             }).collect();
             json!({"epoch":m.epoch,"claimRoot":display_hex(&m.claim_root),"matrixRoot":display_hex(&m.matrix_root),
                 "totalPayout":m.total_payout.to_string(),"txHash":hash,"hashScan":network.tx_link(hash),
-                "audit":self.audit_records.get(&m.epoch).map(AuditRecord::state),"payouts":payouts})
+                "audit":self.audit_records.get(&m.epoch).map(AuditRecord::state),
+                "committee":self.committee_records.get(&m.epoch),"payouts":payouts})
         }).collect();
         let cells: Vec<_> = self.matrix.iter().map(|((agent, publisher), (count, amount))|
             json!({"agentId":agent,"publisherId":publisher,"count":count,"amountTinybars":amount.to_string()})).collect();
@@ -905,6 +998,9 @@ impl Coordinator {
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
+        "escrow_halted":self.escrow_halted,
+        "verifier_mode":if self.committee.is_some() {"committee-2-of-3"} else {"operator"},
+        "committee_validators":self.committee.as_ref().map(ValidatorCommittee::addresses).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
         "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}})
     }

@@ -2,6 +2,7 @@ use commonware_codec::{Copying, Decode};
 use commonware_cryptography::{ed25519::PrivateKey, Signer};
 use payments_gateway::{
     audit::{AuditSink, HcsAuditSink, NoopAuditSink},
+    committee::ValidatorCommittee,
     coordinator::Coordinator,
     http::{router, App},
     parse_hex,
@@ -141,6 +142,19 @@ async fn main() -> Result<()> {
         settlement,
         audit,
     )?;
+    if let Some(keys) = env::var_os("BAJILLION_VALIDATOR_KEYS") {
+        let keys = keys
+            .to_str()
+            .ok_or(Error::Invalid("invalid validator keys"))?;
+        let keys = keys
+            .split(',')
+            .map(parse_hex::<32>)
+            .collect::<Result<Vec<_>>>()?;
+        coordinator = coordinator.with_committee(ValidatorCommittee::new(
+            keys.try_into()
+                .map_err(|_| Error::Invalid("provide exactly three validator keys"))?,
+        )?);
+    }
     coordinator.recover().await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let origin = format!("http://{}", listener.local_addr()?);
