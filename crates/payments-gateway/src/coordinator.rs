@@ -1853,6 +1853,7 @@ impl Coordinator {
         "avg_approval_ms":(self.measured_approvals > 0).then(|| self.approval_latency.as_secs_f64() * 1_000.0 / self.measured_approvals as f64),
         "recent_crawls":self.recent_crawls,"escrow_address":display_hex(&network.escrow),"chain_id":network.chain_id,
         "hashscan_base_url":(network.chain_id == 296).then_some("https://hashscan.io/testnet"),
+        "token_address":network.token.map(|token| display_hex(&token)),
         "settlement_mode":if self.settlement.is_mock() {"mock"} else {"evm"},"hcs_topic_id":self.audit.topic_id(),
         "asset":network.asset,"escrow_balance_tinybars":self.cached_unallocated_escrow.map(|amount| amount.to_string()),
         "escrow_halted":self.escrow_halted,

@@ -229,6 +229,7 @@ pub fn router(app: App) -> Router {
         .route("/", get(index))
         .route("/dashboard", get(dashboard))
         .route("/docs", get(docs))
+        .route("/assets/explorer.js", get(explorer_script))
         .route("/api/crawl", post(interactive_crawl))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
@@ -336,6 +337,13 @@ async fn dashboard() -> Html<&'static str> {
 
 async fn docs() -> Html<&'static str> {
     Html(include_str!("../static/docs.html"))
+}
+
+async fn explorer_script() -> impl IntoResponse {
+    (
+        [("content-type", "text/javascript; charset=utf-8")],
+        include_str!("../static/explorer.js"),
+    )
 }
 
 async fn crawl(

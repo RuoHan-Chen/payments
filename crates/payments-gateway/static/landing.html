@@ -74,6 +74,7 @@ section[id],div[id]{scroll-margin-top:86px}
 .pillar span{display:block;color:var(--blue);font-size:13px;margin-bottom:12px}.pillar p{margin-top:10px}
 .proof{display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px;padding-block:26px;font-size:14px}
 .proof span{overflow-wrap:anywhere}
+.evidence-id{font-family:var(--mono);overflow-wrap:anywhere}
 footer{padding-block:26px;color:var(--muted);font-size:13px}
 @media(max-width:900px){.bar .nav a[href^="#"]{display:none}.hero{gap:16px}.metric{padding:12px}.section{padding-block:52px}}
 @media(max-width:680px){.wrap{width:calc(100% - 36px)}.bar .wrap{min-height:60px;gap:12px}.nav{display:none}.hero,.trial,.pillars{grid-template-columns:1fr}.hero{padding-block:42px 20px;gap:15px}.diagram{max-width:490px;margin-inline:auto}.metrics{grid-template-columns:1fr 1fr;padding-block:18px}.metric{padding-block:12px}.trial{gap:22px}.pillars{gap:20px}.section{padding-block:39px}}
@@ -188,9 +189,10 @@ footer{padding-block:26px;color:var(--muted);font-size:13px}
       <article class="pillar"><span>03 / CLAIM</span><h3>For publishers</h3><p>Put an x402 reverse proxy in front of an authorized origin with <code>BAJILLION_UPSTREAMS</code>. Track accrued, unclaimed, and paid balances, then claim on Hedera without operator permission using a Merkle proof.</p></article>
     </div>
   </section>
-  <div class="band"><div class="wrap proof"><strong>On-chain evidence</strong><span id="escrow-proof">Hedera Testnet escrow not available.</span><span id="epoch-proof">No close transaction available.</span></div></div>
+  <div class="band"><div class="wrap proof"><strong>Settlement evidence</strong><span id="escrow-proof">Escrow unavailable.</span><span id="epoch-proof">No close transaction available.</span><span id="da-proof" hidden></span></div></div>
 </main>
 <footer class="wrap">Paygent · Powered by Bajillion cryptographic clearing. <a href="/docs">Developer docs</a></footer>
+<script src="/assets/explorer.js"></script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -226,13 +228,6 @@ play.onclick=()=>{
   nextStage=setTimeout(()=>step(0),250);
 };
 reducedMotion.addEventListener('change',()=>{clearTimeout(nextStage);if(!play.disabled)showStage(-1,'Illustrative flow: from x402 authorization to publisher payout.')});
-function hashscan(id,value,path,pattern,label){
-  if(!pattern.test(value||''))return;
-  const a=document.createElement('a');
-  a.href='https://hashscan.io/testnet/'+path+'/'+value;
-  a.textContent=label;
-  $(id).replaceChildren(a);
-}
 async function json(url,options){
   const r=await fetch(url,options), data=await r.json();
   if(!r.ok)throw new Error(data.error||'Request failed ('+r.status+')');
@@ -260,10 +255,14 @@ async function load(announce=true){
   $('latency-note').textContent=Number.isFinite(p50)?'Live measurement.':'Target only; no live samples yet.';
   $('compression').textContent=Number.isFinite(ratio)?Number(ratio.toFixed(1))+':1':'—';
   $('compression-note').textContent=Number.isFinite(ratio)?(hedera?'Settled crawls per Hedera Testnet close.':'Settled crawls per '+(s.settlement_mode==='mock'?'simulated close.':'local EVM close.')):'No settled batch yet.';
-  if(hedera){
-    hashscan('escrow-proof',s.escrow_address,'contract',/^0x[\da-f]{40}$/i,'Hedera Testnet escrow');
-    const epoch=s.history.at(-1);
-    if(epoch)hashscan('epoch-proof',epoch.txHash,'transaction',/^0x[\da-f]{64}$/i,'Epoch '+epoch.epoch+' close on HashScan');
+  $('escrow-proof').replaceChildren(s.settlement_mode==='mock'?'Simulated escrow: ':'Escrow: ',evidenceNode(s,'contract',s.escrow_address,{short:true}));
+  const epoch=s.history.at(-1);
+  if(epoch){
+    $('epoch-proof').replaceChildren('Epoch '+epoch.epoch+' close: ',evidenceNode(s,'transaction',epoch.txHash,{short:true}));
+    if(epoch.da_hash){
+      $('da-proof').hidden=false;
+      $('da-proof').replaceChildren('DA bundle: ',evidenceNode(s,'da',epoch.da_hash,{short:true}));
+    }
   }
   if($('publisher').disabled){
     const publishers=s.publishers.map(p=>new Option(p.name+(p.deliveryMode==='mock'?' · Sample content':''),p.id));

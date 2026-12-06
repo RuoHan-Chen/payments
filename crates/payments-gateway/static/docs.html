@@ -9,6 +9,7 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,Inter,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--link);text-decoration:none;overflow-wrap:anywhere}a:hover{text-decoration:underline}
+.evidence-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
 a:focus-visible,button:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:3px}
 code,pre{font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
 :not(pre)>code{background:var(--inline);padding:1px 5px;border-radius:4px;font-size:12.5px;color:var(--heading)}
@@ -60,7 +61,7 @@ button{font:12px/1 inherit;font-family:inherit;color:#334155;background:transpar
   <p class="lead">Request a publisher page, pay for it with an x402 micropayment, then check the receipt against the settled epoch.</p>
 
   <h2 id="network-heading">This gateway</h2>
-  <dl class="facts"><dt>Origin</dt><dd id="origin">—</dd><dt>Chain ID</dt><dd id="chain">—</dd><dt>Escrow</dt><dd id="escrow">—</dd><dt>Asset</dt><dd id="asset">—</dd><dt>Engine lanes</dt><dd id="lanes">—</dd><dt>HCS topic</dt><dd id="hcs">—</dd></dl>
+  <dl class="facts"><dt>Origin</dt><dd id="origin">—</dd><dt>Chain ID</dt><dd id="chain">—</dd><dt>Escrow</dt><dd id="escrow">—</dd><dt>Asset</dt><dd id="asset">—</dd><dt>Engine lanes</dt><dd id="lanes">—</dd><dt>HCS topic</dt><dd id="hcs">—</dd><dt>Publisher payouts</dt><dd id="doc-payouts">—</dd><dt>Validators</dt><dd id="doc-validators">—</dd><dt>Latest close</dt><dd id="doc-close">—</dd><dt>Latest DA bundle</dt><dd id="doc-da">—</dd></dl>
   <p id="network-status" class="muted" role="status">Loading gateway state…</p>
 
   <h2 id="flow-heading">How a paid request works</h2>
@@ -100,6 +101,7 @@ button{font:12px/1 inherit;font-family:inherit;color:#334155;background:transpar
   <p id="copy-status" class="muted" role="status"></p>
 </main>
 </div>
+<script src="/assets/explorer.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -133,15 +135,13 @@ async function verifyReceiptEpoch() {
   console.log(bundle.da_hash);
 }
 // Call verifyReceiptEpoch() after the receipt's epoch is committed in /api/state.`;
-function hashscan(id, value, path, valid) {
-  $(id).textContent = value || 'Not configured';
-  if (!valid) return;
-  const a = document.createElement('a');
-  a.textContent = value;
-  a.href = 'https://hashscan.io/testnet/' + path + '/' + encodeURIComponent(value);
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  $(id).replaceChildren(a);
+function showAccounts(s, id, accounts) {
+  $(id).replaceChildren(...accounts.map(([name, address]) => {
+    const row = document.createElement('div');
+    row.append(name, evidenceNode(s, 'account', address, {short:true}));
+    return row;
+  }));
+  if (!accounts.length) $(id).textContent = 'Not configured';
 }
 async function load() {
   try {
@@ -149,11 +149,17 @@ async function load() {
     if (!response.ok) throw Error('State request failed');
     const s = await response.json();
     $('chain').textContent = s.chain_id;
-    $('asset').textContent = s.asset === '0.0.0' ? 'HBAR (0.0.0)' : s.asset;
+    $('asset').replaceChildren(s.asset === '0.0.0' ? 'HBAR (0.0.0)' : s.asset === s.token_address ? 'Token: ' : s.asset+' ',
+      ...(s.token_address ? [evidenceNode(s, 'contract', s.token_address, {short:true})] : []));
     $('lanes').textContent = s.engine_lanes;
-    hashscan('escrow', s.escrow_address, 'contract', s.chain_id === 296 && /^0x[\da-f]{40}$/i.test(s.escrow_address));
-    hashscan('hcs', s.hcs_topic_id, 'topic', s.chain_id === 296 && /^\d+\.\d+\.\d+$/.test(s.hcs_topic_id));
-    const epoch = s.history.at(-1)?.epoch;
+    $('escrow').replaceChildren(evidenceNode(s, 'contract', s.escrow_address, {short:true}));
+    $('hcs').replaceChildren(evidenceNode(s, 'topic', s.hcs_topic_id));
+    showAccounts(s, 'doc-payouts', s.publishers.map(p=>[p.name+' · ',p.payout]));
+    showAccounts(s, 'doc-validators', s.committee_validators.map(address=>['',address]));
+    const close = s.history.at(-1);
+    $('doc-close').replaceChildren(evidenceNode(s, 'transaction', close?.txHash, {short:true,label:close ? undefined : 'No committed epoch'}));
+    $('doc-da').replaceChildren(evidenceNode(s, 'da', close?.da_hash, {short:true}));
+    const epoch = close?.epoch;
     if (Number.isSafeInteger(epoch) && epoch > 0) evidenceSnippet(epoch);
     $('network-status').textContent = epoch ? 'The evidence curl example uses the latest committed epoch.' : 'No committed epoch yet. The evidence curl example uses epoch 1.';
   } catch {
