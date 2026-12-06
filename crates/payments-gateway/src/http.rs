@@ -677,11 +677,6 @@ async fn interactive_crawl(
     if !valid_slug(&input.publisher_id) || !valid_slug(&input.page) {
         return Err(Error::Invalid("invalid crawl path"));
     }
-    let _guard = app
-        .sim
-        .run_lock
-        .try_lock()
-        .map_err(|_| Error::Conflict("simulation already running"))?;
     let signer = app
         .sim
         .keys

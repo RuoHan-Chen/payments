@@ -584,22 +584,35 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mapping = format!("city-desk=http://{}/api/v1", upstream.local_addr().unwrap());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (upstream_entered, upstream_release) = (entered.clone(), release.clone());
     let upstream_task = tokio::spawn(async move {
-        let handler = |OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
-            assert!(!headers.contains_key(x402::SIGNATURE));
-            assert!(!headers.contains_key("cookie"));
-            assert!(!headers.contains_key("authorization"));
-            assert_eq!(headers["accept-encoding"], "identity");
-            let mut response_headers = HeaderMap::new();
-            response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-            response_headers.insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
-            let body = if uri == "/api/v1/news/today?edition=one" {
-                response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-                hex::decode(GZIP_BODY).unwrap()
-            } else {
-                uri.to_string().into_bytes()
-            };
-            (StatusCode::CREATED, response_headers, body)
+        let handler = move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+            let (entered, release) = (upstream_entered.clone(), upstream_release.clone());
+            async move {
+                if uri.path() == "/api/v1/slow" {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                assert!(!headers.contains_key(x402::SIGNATURE));
+                assert!(!headers.contains_key("cookie"));
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(headers["accept-encoding"], "identity");
+                let mut response_headers = HeaderMap::new();
+                response_headers
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                response_headers
+                    .insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
+                let body = if uri == "/api/v1/news/today?edition=one" {
+                    response_headers
+                        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    hex::decode(GZIP_BODY).unwrap()
+                } else {
+                    uri.to_string().into_bytes()
+                };
+                (StatusCode::CREATED, response_headers, body)
+            }
         };
         axum::serve(upstream, Router::new().route("/{*page}", get(handler)))
             .await
@@ -621,6 +634,8 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         BTreeMap::from([("agent".into(), agent())]),
         NAMESPACE,
     )
+    .unwrap()
+    .with_control_token("operator-test-token")
     .unwrap()
     .with_upstreams(mapping);
     let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
@@ -679,6 +694,39 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .unwrap();
     assert_eq!(trace["receiptVerified"], true);
     assert_eq!(trace["receipt"]["cumulativeAmount"], "20");
+    let slow_crawl = tokio::spawn({
+        let client = client.clone();
+        let origin = origin.clone();
+        async move {
+            client
+                .post(format!("{origin}/api/crawl"))
+                .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"slow"}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    let swarm: Value = client
+        .post(format!("{origin}/api/simulate"))
+        .header("X-Bajillion-Control", "operator-test-token")
+        .json(&json!({"requests":1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(swarm["paid"], 1);
+    assert!(!slow_crawl.is_finished());
+    release.notify_one();
+    slow_crawl.await.unwrap();
     gateway.abort();
     upstream_task.abort();
 }
