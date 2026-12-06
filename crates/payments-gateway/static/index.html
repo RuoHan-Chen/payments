@@ -3,114 +3,269 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bajillion Pay-Per-Crawl Gateway</title>
+<title>Payments · Bajillion</title>
 <style>
-:root{color-scheme:dark;--bg:#0a1019;--panel:#111b29;--border:#26374b;--text:#f0f6ff;--muted:#a9b9ce;--cyan:#72f5d0;--blue:#a8c4ff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#152841,transparent 55%),var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
-main{max-width:1360px;margin:auto;padding:34px 26px 64px}h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4.1vw,50px);line-height:1.12;letter-spacing:-.045em}h2{font-size:20px}h3{font-size:16px}.eyebrow,.label{font-size:11px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.eyebrow{color:var(--cyan);margin-bottom:9px}
-.subtitle{color:var(--blue);font-size:18px;margin-top:8px}.status,.row,.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.status{margin:18px 0 20px}.badge{border:1px solid var(--border);padding:5px 9px;border-radius:6px;color:var(--muted);background:#0e1724}.positive{color:var(--cyan)}
-[hidden]{display:none}a{color:var(--blue);overflow-wrap:anywhere}code,pre,.mono{font-family:ui-monospace,monospace}code{overflow-wrap:anywhere}
-.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.panel,.kpi{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}.kpi strong{display:block;color:var(--cyan);font-size:29px;line-height:1.2;margin:8px 0;font-variant-numeric:tabular-nums;letter-spacing:-.03em}.muted,small{color:var(--muted)}.panel{margin-top:14px}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}.section-top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-button,select,input{font:inherit;padding:8px 10px;border:1px solid #465b77;border-radius:7px;background:#0b1421;color:var(--text)}button{cursor:pointer;font-weight:700}button.primary{background:var(--cyan);color:#072019;border-color:var(--cyan)}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}input{width:130px}.notice{min-height:23px;margin-top:9px;color:var(--cyan)}.error{color:#ffacae}
-.scroll{overflow:auto}table{border-collapse:separate;border-spacing:5px;width:100%;text-align:left;min-width:610px}th,td{padding:8px 9px}th{color:var(--muted);font-weight:600}tbody th{color:var(--text)}td{border-radius:6px;background:#0d1623;font-variant-numeric:tabular-nums}td.hot{background:#164436;color:#d9fff2}tbody th small,td strong,td small{display:block}
-details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:260px;overflow:auto;background:#0a111c;padding:10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.claim-table{min-width:510px}.claims article+article{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}.roots{display:grid;gap:5px;margin:8px 0 10px}.roots code{color:var(--blue)}.log-item{border-bottom:1px solid var(--border);padding-bottom:7px}.log-item:last-child{border-bottom:0}.status a{color:inherit}
-@media(max-width:850px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}@media(max-width:470px){main{padding:20px 12px}.kpi{padding:11px}.kpi strong{font-size:22px}}
-nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}nav a{padding:6px 11px;border-radius:7px}nav a[aria-current]{background:#173b39;color:var(--cyan)}
-.pipeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none;margin:12px 0;padding:0}.stage{padding:12px;border:1px solid var(--border);border-radius:8px;background:#0e1724;min-width:0}.stage.done{background:#102822;border-color:#28624e}.stage .badge{display:inline-block;font-size:12px;margin:8px 0 4px}.stage small{display:block}.stage h3{min-height:2.9em}.trace-evidence{display:grid;gap:4px;overflow-wrap:anywhere}.trace-evidence p{margin:4px 0}
-.chart{display:grid;gap:8px;margin-top:10px}.measure{display:grid;grid-template-columns:minmax(115px,1fr) minmax(60px,2fr) minmax(75px,auto);align-items:center;gap:10px}.track{height:8px;border-radius:6px;background:#233247;overflow:hidden}.fill{display:block;height:100%;width:0;background:var(--cyan);border-radius:inherit;transition:width .3s ease-out}.fill.close-fill{background:var(--blue)}.measure small:last-child{text-align:right;font-variant-numeric:tabular-nums}.batch-value{font-size:clamp(22px,4vw,34px);font-weight:750;color:var(--cyan);margin:6px 0}.trace-row{display:flex;gap:10px;align-items:baseline;padding:6px 0}.trace-row details{flex:1}.trace-row button{font-size:12px;flex:none}.trace-row button[aria-pressed="true"]{border-color:var(--cyan);color:var(--cyan)}
-@media(max-width:850px){.pipeline{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}.stage h3{min-height:0}}
-@media(prefers-reduced-motion:reduce){.fill{transition:none}}
+:root{color-scheme:light;--canvas:#f6f9fc;--line:#e3e8ee;--ink:#1a1f36;--body:#3c4257;--muted:#697386;--blurple:#635bff;--blurple-hover:#5851ea}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--canvas);color:var(--ink);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Ubuntu,sans-serif}
+h1,h2,h3,p{margin:0}
+h1{font-size:20px;font-weight:600;letter-spacing:-.01em}
+h2{font-size:14px;font-weight:600}
+h3{font-size:13px;font-weight:600}
+a{color:var(--blurple);text-decoration:none}
+a:hover{text-decoration:underline}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere}
+[hidden]{display:none !important}
+.app{display:flex;min-height:100%}
+.sidenav{width:232px;flex:none;background:#fff;border-right:1px solid var(--line);position:sticky;top:0;height:100vh;overflow:auto;padding:14px 0 24px}
+.brand{display:flex;gap:10px;align-items:center;padding:2px 16px 14px;color:inherit;text-decoration:none}
+.brand:hover{text-decoration:none}
+.mark{width:22px;height:22px;border-radius:5px;background:var(--blurple);flex:none;position:relative}
+.mark:after{content:"";position:absolute;inset:6px;border:1.5px solid #fff;border-radius:2px}
+.brand strong{display:block;font-size:14px;font-weight:600}
+.brand small{display:block;color:var(--muted);font-size:12px}
+.sidenav p{margin:14px 16px 4px;font-size:11px;font-weight:600;color:var(--muted)}
+.sidenav nav{display:flex;flex-direction:column}
+.sidenav nav a{margin:1px 8px;padding:6px 8px;border-radius:4px;color:var(--body);font-weight:500}
+.sidenav nav a:hover{background:#f6f9fc;text-decoration:none;color:var(--ink)}
+.sidenav nav a[aria-current]{background:#f6f9fc;color:var(--ink);box-shadow:inset 2px 0 0 var(--blurple)}
+.workspace{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{height:52px;display:flex;align-items:center;gap:16px;padding:0 20px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+.crumbs{display:flex;gap:8px;align-items:center;color:var(--muted);min-width:140px}
+.crumbs a{color:var(--body);font-weight:500}
+.search{margin-left:auto;flex:0 1 280px;display:flex;align-items:center;gap:8px;width:280px;min-width:168px;height:32px;padding:0 8px 0 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.search:focus-within{border-color:var(--blurple);box-shadow:0 0 0 3px rgba(99,91,255,.18)}
+.search input{border:0;padding:0;width:0;min-width:0;flex:1;height:28px;background:transparent;outline:none}
+kbd{flex:none;white-space:nowrap;font:11px/16px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:#fff}
+main{padding:20px 24px 56px;max-width:1280px}
+.page-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-end;margin-bottom:14px}
+.page-head p{margin-top:4px;color:var(--muted)}
+.status{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.badge{display:inline-flex;align-items:center;max-width:100%;min-height:20px;padding:1px 6px;border-radius:4px;background:#fff;color:var(--body);font-size:12px;font-weight:500;border:1px solid var(--line);overflow-wrap:anywhere}
+.badge.positive,.positive{color:#0e6245}
+.badge.positive{background:#ddfbe8}
+#network{background:#fef3c7;color:#92400e;border-color:#f3e0a2;white-space:nowrap}
+#escrow{max-width:280px}
+#escrow a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.kpi,.panel{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 5px -1px rgba(50,50,93,.08),0 1px 3px -1px rgba(0,0,0,.05)}
+.kpi{padding:12px 14px 14px}
+.label{color:var(--muted);font-size:12px;font-weight:500}
+.kpi strong{display:block;margin:6px 0 2px;font-size:22px;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.kpi strong small{font-size:13px;font-weight:500;color:var(--muted)}
+.muted,small{color:var(--muted)}
+.kpi small,.panel small{font-size:12px}
+.panel{margin-top:12px;padding:14px 16px 16px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.section-top,.row,.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.section-top{justify-content:space-between;margin-bottom:10px}
+.section-top small{font-weight:400}
+button,select,input{font:inherit;color:var(--ink)}
+button{cursor:pointer}
+button.action,select,input{height:28px;padding:0 8px;border:1px solid var(--line);border-radius:4px;background:#fff}
+button.action{font-weight:500;box-shadow:0 1px 1px rgba(50,50,93,.06)}
+button.action:hover{background:#f6f9fc}
+button.primary{background:var(--blurple);border-color:var(--blurple);color:#fff}
+button.primary:hover{background:var(--blurple-hover)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--blurple);outline-offset:2px}
+#page,#challenge-receipt{width:148px}#challenge-epoch,#control-token{width:120px}
+#control-access{font-size:13px;color:var(--body)}
+.notice{min-height:18px;margin:8px 0 0;color:#0e6245}
+.error{color:#991b1b}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;min-width:640px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:left;vertical-align:top}
+th{font-size:11px;font-weight:600;color:var(--muted);background:#fafbfc;border-bottom:1px solid var(--line)}
+td{border-bottom:1px solid #eef1f5;background:#fff}
+tbody tr:hover td{background:#f8fafc}
+td.hot,td.hot strong{color:var(--ink)}
+tbody th{font-weight:600;color:var(--ink);background:#fff;border-bottom:1px solid #eef1f5}
+tbody th small,td strong,td small{display:block}
+details{margin-top:4px}
+summary{cursor:pointer;color:var(--blurple);font-weight:500}
+pre{max-height:240px;overflow:auto;margin:6px 0 0;padding:10px 12px;background:#f6f9fc;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.45}
+.claims article+article{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.roots{display:grid;gap:4px;margin:4px 0 10px;color:var(--body);font-size:12px}
+.roots code{color:var(--ink)}
+.log-item{border-bottom:1px solid #eef1f5;padding:8px 0}
+.log-item:last-child{border-bottom:0}
+.pipeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;list-style:none;margin:4px 0 12px;padding:0}
+.stage{min-width:0;padding:10px 12px 0 0;border-top:2px solid var(--line);background:transparent}
+.stage.done{border-top-color:var(--blurple)}
+.stage h3{font-weight:500;margin-bottom:6px}
+.stage .badge{margin:0 0 4px}
+.stage small{display:block}
+.trace-evidence{display:grid;gap:3px;padding:10px 12px;background:#f6f9fc;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere}
+.trace-evidence p{margin:0}
+.chart{display:grid;gap:8px;margin-top:8px}
+.measure{display:grid;grid-template-columns:minmax(108px,150px) 1fr minmax(120px,auto);align-items:center;gap:10px}
+.track{height:6px;border-radius:3px;background:#e6ebf1;overflow:hidden}
+.fill{display:block;height:100%;width:0;background:var(--blurple);border-radius:inherit}
+.fill.close-fill{background:#0e6245}
+.measure small:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.batch-value{font-size:28px;font-weight:500;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin:4px 0}
+.trace-row{display:flex;gap:12px;align-items:flex-start}
+.trace-row details{flex:1;margin:0}
+.trace-row button[aria-pressed="true"]{border-color:var(--blurple);color:var(--blurple)}
+#steps details+details{margin-top:8px}
+@media(max-width:980px){.app{display:block}.sidenav{position:sticky;top:0;z-index:3;width:auto;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:8px 0}.brand,.sidenav p{display:none}.sidenav nav{flex-direction:row;overflow:auto}.sidenav nav a{white-space:nowrap}.kpis{grid-template-columns:1fr 1fr}.split,.pipeline{grid-template-columns:1fr 1fr}.search{width:180px}}
+@media(max-width:640px){main{padding:16px 12px 40px}.kpis,.split,.pipeline{grid-template-columns:1fr}.topbar{padding:0 12px}.crumbs{display:none}}
 </style>
 </head>
 <body>
+<div class="app">
+<aside class="sidenav">
+  <a class="brand" href="#home" data-tab="home"><span class="mark" aria-hidden="true"></span><span><strong>Bajillion</strong><small>Pay-per-crawl</small></span></a>
+  <p>Gateway</p>
+  <nav aria-label="Primary">
+    <a href="#home" data-tab="home">Home</a>
+    <a href="#crawls" data-tab="crawls">Crawls</a>
+    <a href="#receipts" data-tab="receipts">Receipts</a>
+    <a href="#publishers" data-tab="publishers">Publishers</a>
+    <a href="#payers" data-tab="payers">Payers</a>
+    <a href="#epochs" data-tab="epochs">Epochs</a>
+    <a href="#analytics" data-tab="analytics">Analytics</a>
+    <a href="/docs">Developer docs</a>
+  </nav>
+</aside>
+<div class="workspace">
+<header class="topbar">
+  <div class="crumbs"><a href="#home" data-tab="home">Payments</a><span>/</span><span id="crumb-current">Home</span></div>
+  <label class="search"><input id="receipt-query" type="search" placeholder="Filter receipts" autocomplete="off" aria-label="Filter receipts"><kbd>⌘K</kbd></label>
+  <span class="badge" id="network">Connecting…</span>
+</header>
 <main>
-  <nav aria-label="Primary"><a href="/" aria-current="page">Analytics Dashboard</a><a href="/docs">Developer Docs</a></nav>
-  <header>
-    <p class="eyebrow">Live settlement demo</p>
-    <h1>Bajillion Pay-Per-Crawl Gateway</h1>
-    <p class="subtitle">x402 v2 <code>batch-settlement</code> on Hedera</p>
-    <div class="status">
-      <span class="badge positive" id="network">Connecting…</span><span class="badge" id="escrow"></span>
-      <span class="badge" id="balance">Escrow pool —</span><span class="badge" id="epoch">Epoch —</span>
+  <div class="page-head">
+    <div>
+      <h1 id="page-title">Home</h1>
+      <p id="page-sub">What this gateway is doing right now.</p>
+      <div class="status">
+        <span class="badge" id="balance">Escrow pool —</span>
+        <span class="badge" id="epoch">Epoch —</span>
+      </div>
+    </div>
+    <label id="control-access" hidden>Demo control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
+  </div>
+  <p class="notice" id="notice" role="status" aria-live="polite"></p>
+  <div data-view="home">
+    <div class="status" style="margin-bottom:12px">
+      <span class="badge" id="escrow"></span>
       <span class="badge positive" id="hcs" hidden></span>
       <span class="badge" id="verifier">Trusted-Operator MVP</span>
       <span class="badge" id="engine" hidden></span>
     </div>
-  </header>
-  <section class="kpis" aria-label="Key metrics">
-    <div class="kpi"><p class="label">Paid crawls accepted</p><strong id="accepted">—</strong><small id="latency">Awaiting preconfirmations</small></div>
-    <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Per-page exact vs. Merkle closes, excluding claims</small></div>
-    <div class="kpi"><p class="label">Active agent × publisher pairs</p><strong id="pairs">—</strong><small id="accrued">Current epoch accrued: —</small></div>
-    <div class="kpi"><p class="label">Local benchmark reference</p><strong>72,976 <small>/ sec</small></strong><small>Approvals • 58,562 payments/sec through close<br><a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">payments-bench evidence ↗</a> · not gateway TPS</small></div>
-  </section>
-  <section class="panel" aria-labelledby="controls-heading">
-    <label id="control-access" hidden>Demo control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
-    <div class="section-top"><h2 id="controls-heading">Crawl &amp; settle</h2><button class="action" id="close">Close Epoch</button></div>
-    <div class="split">
-      <form id="swarm" class="controls">
-        <label for="count">Paid crawls</label><select id="count"><option>25</option><option selected>50</option><option>100</option></select>
-        <button class="action primary">Run Crawler Swarm</button>
-      </form>
-      <form id="single" class="controls">
-        <select id="agent" aria-label="Agent" required></select><select id="publisher" aria-label="Publisher" required></select>
-        <input id="page" aria-label="Page slug" required value="article-1" maxlength="64" pattern="[A-Za-z0-9_\-]+">
-        <button class="action">Single Interactive Crawl</button>
-      </form>
-    </div>
-    <p class="notice" id="notice" role="status" aria-live="polite"></p>
-    <button class="action" id="simulate-challenge">Simulate Omission Challenge</button>
-    <form id="attest-challenge" class="controls" hidden>
-      <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
-      <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
-      <button class="action">Collect Challenge Attestations</button>
-    </form>
-    <div id="challenge-report" hidden></div>
-    <div id="inspection" hidden>
-      <div class="section-top"><h3>Interactive crawl inspector</h3><span class="badge positive" id="verified"></span></div>
-      <div id="steps"></div>
-    </div>
-  </section>
-  <section class="panel" aria-labelledby="trace-heading">
-    <div class="section-top"><h2 id="trace-heading" tabindex="-1">Payment Lifecycle</h2><a href="#recent-heading">Browse recent receipts ↓</a></div>
-    <ol id="pipeline" class="pipeline"></ol>
-    <div id="trace-evidence" class="trace-evidence muted">No paid receipt to trace yet.</div>
-  </section>
-  <div class="split">
-    <section class="panel" aria-labelledby="speed-heading">
-      <h2 id="speed-heading">Approval vs. Settlement</h2>
-      <p id="latency-caption" class="muted"></p>
-      <div id="latency-chart" class="chart"></div>
+    <section class="kpis" aria-label="Key metrics">
+      <div class="kpi"><p class="label">Paid crawls accepted</p><strong id="accepted">—</strong><small id="latency">Awaiting preconfirmations</small></div>
+      <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Per-page exact vs. Merkle closes, excluding claims</small></div>
+      <div class="kpi"><p class="label">Active agent × publisher pairs</p><strong id="pairs">—</strong><small id="accrued">Current epoch accrued: —</small></div>
     </section>
-    <section class="panel" aria-labelledby="batch-heading">
-      <h2 id="batch-heading">Batch Compression</h2>
-      <div id="batch-value" class="batch-value"></div>
-      <p id="batch-counts"></p>
-      <p id="batch-note" class="muted"></p>
+    <section class="panel">
+      <div class="section-top"><h2>Start here</h2></div>
+      <p class="muted">Run one paid crawl, open its receipt, then close the epoch so publishers can claim.</p>
+      <p style="margin-top:12px"><button type="button" class="action primary" data-tab="crawls">Run a crawl</button></p>
     </section>
   </div>
-  <section class="panel" aria-labelledby="lanes-heading">
-    <div class="section-top"><h2 id="lanes-heading">Sender Lanes &amp; WAL Activity</h2><small>Durable admission counts · bar lengths relative to the busiest lane</small></div>
-    <div id="lane-chart" class="chart"></div>
-  </section>
-  <section class="panel" aria-labelledby="matrix-heading">
-    <div class="section-top"><h2 id="matrix-heading">Live Crawl Matrix</h2><small>Open-epoch spend · brighter cells indicate higher spend</small></div>
-    <div class="scroll" id="matrix"></div>
-  </section>
-  <section class="panel" aria-labelledby="payer-heading">
-    <h2 id="payer-heading">Payer Escrow &amp; Withdrawals</h2>
-    <p id="payer-note"></p>
-    <div class="scroll" id="payer-balances"></div>
-  </section>
-  <section class="panel claims" aria-labelledby="settlement-heading">
-    <div class="section-top"><h2 id="settlement-heading">Epoch Settlement &amp; Publisher Claims</h2><small>Publisher totals → Merkle proofs → pull claims</small></div>
-    <div id="history" class="muted">No committed epochs yet.</div>
-  </section>
-  <section class="panel" aria-labelledby="recent-heading"><h2 id="recent-heading">Recent paid crawls</h2><div id="recent" class="muted">No paid crawls yet.</div></section>
+  <div data-view="crawls" hidden>
+    <section class="panel" aria-labelledby="controls-heading">
+      <h2 id="controls-heading">Run a crawl</h2>
+      <div class="split" style="margin-top:12px">
+        <form id="single">
+          <h3>One page</h3>
+          <p class="muted">Shows the 402 challenge and the signed receipt.</p>
+          <div class="controls" style="margin-top:8px">
+            <select id="agent" aria-label="Agent" required></select><select id="publisher" aria-label="Publisher" required></select>
+            <input id="page" aria-label="Page slug" required value="article-1" maxlength="64" pattern="[A-Za-z0-9_\-]+">
+            <button class="action primary">Run crawl</button>
+          </div>
+        </form>
+        <form id="swarm">
+          <h3>A batch</h3>
+          <p class="muted">Pays for many pages in this epoch. Receipts show up under Receipts.</p>
+          <div class="controls" style="margin-top:8px">
+            <label for="count">Paid crawls</label><select id="count"><option>25</option><option selected>50</option><option>100</option></select>
+            <button class="action">Run batch</button>
+          </div>
+        </form>
+      </div>
+      <div id="inspection" hidden>
+        <div class="section-top" style="margin-top:16px"><h3>This crawl</h3><span class="badge positive" id="verified"></span></div>
+        <div id="steps"></div>
+      </div>
+    </section>
+  </div>
+  <div data-view="receipts" hidden>
+    <section class="panel" aria-labelledby="trace-heading">
+      <div class="section-top"><h2 id="trace-heading" tabindex="-1">Selected receipt</h2></div>
+      <ol id="pipeline" class="pipeline"></ol>
+      <div id="trace-evidence" class="trace-evidence muted">No paid receipt to trace yet.</div>
+    </section>
+    <section class="panel" aria-labelledby="recent-heading">
+      <div class="section-top"><h2 id="recent-heading">Recent paid crawls</h2><small>Trace pins that receipt above</small></div>
+      <div id="recent" class="muted">No paid crawls yet.</div>
+    </section>
+  </div>
+  <div data-view="publishers" hidden>
+    <section class="panel" aria-labelledby="matrix-heading">
+      <div class="section-top"><h2 id="matrix-heading">Open epoch</h2><small>Brighter cells have more spend</small></div>
+      <div class="scroll" id="matrix"></div>
+    </section>
+  </div>
+  <div data-view="payers" hidden>
+    <section class="panel" aria-labelledby="payer-heading">
+      <h2 id="payer-heading">Escrow and withdrawals</h2>
+      <p id="payer-note" class="muted" style="margin:8px 0 12px"></p>
+      <div class="scroll" id="payer-balances"></div>
+    </section>
+  </div>
+  <div data-view="epochs" hidden>
+    <section class="panel claims" aria-labelledby="settlement-heading">
+      <div class="section-top"><h2 id="settlement-heading">Close and claim</h2><button class="action primary" id="close">Close epoch</button></div>
+      <p class="muted" style="margin-bottom:12px">One close settles every paid crawl in the epoch. Publishers then pull their own payout.</p>
+      <div id="history" class="muted">No committed epochs yet.</div>
+    </section>
+    <section class="panel">
+      <details id="challenge-details">
+        <summary>Omission challenge</summary>
+        <p class="muted" style="margin:8px 0">Checks a receipt against a deliberately wrong matrix. It does not submit a transaction.</p>
+        <button class="action" id="simulate-challenge">Simulate challenge</button>
+        <form id="attest-challenge" class="controls" hidden style="margin-top:8px">
+          <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
+          <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
+          <button class="action">Collect attestations</button>
+        </form>
+        <div id="challenge-report" hidden></div>
+      </details>
+    </section>
+  </div>
+  <div data-view="analytics" hidden>
+    <div class="split">
+      <section class="panel" aria-labelledby="speed-heading">
+        <h2 id="speed-heading">Approval vs. settlement</h2>
+        <p id="latency-caption" class="muted"></p>
+        <div id="latency-chart" class="chart"></div>
+      </section>
+      <section class="panel" aria-labelledby="batch-heading">
+        <h2 id="batch-heading">Batch compression</h2>
+        <div id="batch-value" class="batch-value"></div>
+        <p id="batch-counts"></p>
+        <p id="batch-note" class="muted"></p>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="lanes-heading">
+      <div class="section-top"><h2 id="lanes-heading">Sender lanes</h2><small>Bar length is relative to the busiest lane</small></div>
+      <div id="lane-chart" class="chart"></div>
+    </section>
+    <p class="muted" style="margin-top:12px">Local benchmark, not this gateway: 72,976 approvals/sec and 58,562 payments/sec through close. <a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">payments-bench evidence</a></p>
+  </div>
 </main>
+</div>
+</div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-let busy = false, refreshing = false, lastSnapshot = '';
+let busy = false, refreshing = false, lastSnapshot = '', latest = null;
 let selectedCrawl;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 const fmt = n => BigInt(n).toLocaleString('en-US');
@@ -128,7 +283,7 @@ function link(text,url){
 function details(title,data,open=false){const d=el('details');d.open=open;d.append(el('summary',title),el('pre',JSON.stringify(data,null,2)));return d}
 function options(id, entries){const select=$(id), prev=select.value;if(select.options.length)return;for(const entry of entries){const o=el('option',entry.name);o.value=entry.id;select.append(o)}if(prev)select.value=prev}
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
-function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));const peak=s.matrix.reduce((max,c)=>Math.max(max,Number(c.amountTinybars)),1);for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.style.backgroundColor='hsl(158 56% '+(12+20*Number(c.amountTinybars)/peak)+'%)';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
+function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));const peak=s.matrix.reduce((max,c)=>Math.max(max,Number(c.amountTinybars)),1);for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.style.backgroundColor='hsl(152 38% '+(96-16*Number(c.amountTinybars)/peak)+'%)';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
 function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&(s.forced_exit_chain_now!=null&&s.forced_exit_delay!=null?e.forcedAt+s.forced_exit_delay<=Math.max(s.forced_exit_chain_now,Math.floor(Date.now()/1000)):s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff)}
 function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
@@ -197,8 +352,11 @@ function renderPipeline(s){
   if(paid){const claim=el('div','Claim tx: ');claim.append(link(p.txHash,p.hashScan));evidence.append(claim)}
 }
 function renderRecent(s){
-  const rows=s.recent_crawls, dst=$('recent');if(!rows.length)return;
+  const all=s.recent_crawls, dst=$('recent');if(!all.length)return;
+  const q=($('receipt-query').value||'').trim().toLowerCase();
+  const rows=q?all.filter(r=>(r.agentId+' '+r.publisherId+' '+r.path+' '+r.paymentResponse.commitmentId).toLowerCase().includes(q)):all;
   const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
+  if(!rows.length){dst.append(el('p','No receipts match that filter.','muted'));return}
   for(const r of rows){
     const row=el('div',null,'log-item trace-row');
     const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
@@ -206,7 +364,7 @@ function renderRecent(s){
     const active=()=>r.paymentResponse.commitmentId===(selectedCrawl||rows[0]).paymentResponse.commitmentId;
     const trace=el('button','Trace');trace.type='button';trace.setAttribute('aria-pressed',active());
     const select=()=>{selectedCrawl=r;renderPipeline(s);dst.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===trace))};
-    trace.onclick=()=>{select();$('trace-heading').focus()};d.querySelector('summary').addEventListener('click',select);
+    trace.onclick=()=>{select();showTab('receipts');$('trace-heading').focus()};d.querySelector('summary').addEventListener('click',select);
     row.append(d,trace);dst.append(row);
   }
 }
@@ -239,7 +397,7 @@ function renderAnalytics(s){
   }
   renderPipeline(s);
 }
-function render(s){const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
+function render(s){latest=s;const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
 $('control-access').hidden=!s.control_token_required;
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
 $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_address,hedera?s.hashscan_base_url+'/contract/'+s.escrow_address:null));
@@ -267,8 +425,32 @@ $('single').onsubmit=e=>{e.preventDefault();run('/api/crawl',{agentId:$('agent')
 $('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Commonware Receipt::verify ✓':'Receipt unverified';
 $('steps').replaceChildren(details('1 · 402 PAYMENT-REQUIRED',r.paymentRequired),details('2 · PAYMENT-SIGNATURE',r.paymentSignature),details('3 · 200 PAYMENT-RESPONSE · Receipt & acknowledgement',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid crawl accepted · '+r.path})};
 $('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':'Epoch '+r.epoch+' committed · '+r.txHash);
-$('simulate-challenge').onclick=()=>run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Verified simulated omission · no on-chain changes'});
-$('attest-challenge').onsubmit=e=>{e.preventDefault();run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return r.attestation.signers.length+' validator signatures collected · no halt submitted'})};
+$('simulate-challenge').onclick=()=>{$('challenge-details').open=true;run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Verified simulated omission · no on-chain changes'})};
+$('attest-challenge').onsubmit=e=>{e.preventDefault();$('challenge-details').open=true;run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return r.attestation.signers.length+' validator signatures collected · no halt submitted'})};
+function showTab(id,push=true){
+  const tabs={
+    home:['Home','What this gateway is doing right now.'],
+    crawls:['Crawls','Pay for one page, or run a batch in the open epoch.'],
+    receipts:['Receipts','Follow one payment from the request to the claim.'],
+    publishers:['Publishers','Spend in the open epoch, by agent and publisher.'],
+    payers:['Payers','Escrow balance for each payer, and how they withdraw.'],
+    epochs:['Epochs','Close the epoch, then publishers claim their payout.'],
+    analytics:['Analytics','Approval time, and how much one batch close saves.'],
+  };
+  if(!tabs[id])id='home';
+  document.querySelectorAll('[data-view]').forEach(el=>{el.hidden=el.dataset.view!==id});
+  document.querySelectorAll('nav a[data-tab]').forEach(a=>{if(a.dataset.tab===id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+  $('page-title').textContent=tabs[id][0];
+  $('page-sub').textContent=tabs[id][1];
+  $('crumb-current').textContent=tabs[id][0];
+  if(push)history.replaceState(null,'', '#'+id);
+}
+document.querySelectorAll('[data-tab]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();showTab(el.dataset.tab)}));
+window.addEventListener('hashchange',()=>showTab((location.hash||'#home').slice(1),false));
+showTab((location.hash||'#home').slice(1),false);
+if(!/Mac|iPhone|iPad/.test(navigator.platform))document.querySelector('.search kbd').textContent='Ctrl+K';
+$('receipt-query').addEventListener('input',()=>{showTab('receipts');if(latest)renderRecent(latest)});
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();showTab('receipts');$('receipt-query').focus()}});
 refresh().catch(e=>notice(e.message,true));setInterval(()=>refresh().catch(e=>notice(e.message,true)),4000);
 </script>
 </body>
