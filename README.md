@@ -55,9 +55,11 @@ Local verification: 141 Rust tests, 24 Solidity tests, six script tests, and thr
    | `BAJILLION_CONTROL_TOKEN` | A random token such as the output of `openssl rand -hex 32`. Share it privately with the judge to enable dashboard actions. It is not sent in the dashboard HTML or state. |
    | Optional | `BAJILLION_RPC_URL` (default Hedera Testnet Hashio), `BAJILLION_ENGINE_LANES` (default four), `BAJILLION_NAMESPACE`, `BAJILLION_UPSTREAMS` (Railway-reachable origins), and `BAJILLION_ASSET` plus `BAJILLION_TOKEN_ADDRESS` for token escrow. For demo withdrawals, `BAJILLION_PAYER_KEYS` takes five matching payer keys in the same order. To enable HCS, set `BAJILLION_HCS_TOPIC_ID` and `BAJILLION_HCS_OPERATOR_ID`; set `BAJILLION_HCS_KEY` if different from the EVM key. |
 
-4. Deploy and open the HTTPS dashboard. The judge can enter the token, run a paid crawl, then click **Close Epoch** and **Claim**. HTTP clients can use the public paid crawl and evidence routes without the control token; they still need a registered payer and valid signed authorization for paid pages. The healthcheck is `/api/state`.
+4. Deploy and open the HTTPS dashboard. The judge can enter the token, run a paid crawl, then click **Close Epoch** and **Claim**. HTTP clients can use the public paid crawl and evidence routes without the control token; they still need a registered payer and valid signed authorization for paid pages. The `/healthz` healthcheck requires two healthy remote validators; the entrypoint exits for Railway to restart it if the gateway exits or two validator processes stop.
 
 The entrypoint uses `/data/journal.jsonl` with sibling `lanes/` and `da/`; mount and back up the full directory as a unit. It refuses to start if the data directory is not a mount point. Use `BAJILLION_ALLOW_EPHEMERAL_DATA=1` only for disposable local smoke tests. For an escrow that has already closed epochs, restore its matching journal, WAL and DA together. A fresh journal starts at epoch 1 and cannot replace an existing settlement checkpoint. Payout addresses are part of the pinned registry; changing them on an existing deployment needs an explicit migration. The three validator processes here run on one Railway service, not under independent administration.
+
+To run the local script tests, install their dependencies with `npm ci --prefix scripts` before running `node --test scripts/*.test.mjs`.
 
 ### Quickstart: local Anvil
 

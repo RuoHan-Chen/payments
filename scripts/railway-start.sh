@@ -29,8 +29,11 @@ export BAJILLION_VALIDATOR_URLS=http://127.0.0.1:3101,http://127.0.0.1:3102,http
 
 context=$(mktemp)
 validator_pids=()
+gateway_pid=
 cleanup() {
+    if [[ -n "$gateway_pid" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi
     for pid in "${validator_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    wait || true
     rm -f -- "$context"
 }
 trap cleanup EXIT
@@ -58,4 +61,20 @@ for i in 1 2 3; do
 done
 rm -f -- "$context"
 unset BAJILLION_VALIDATOR_CONTEXT_JSON BAJILLION_VALIDATOR_KEY_1 BAJILLION_VALIDATOR_KEY_2 BAJILLION_VALIDATOR_KEY_3
-exec payments-gateway
+payments-gateway &
+gateway_pid=$!
+while kill -0 "$gateway_pid" 2>/dev/null; do
+    healthy=0
+    for pid in "${validator_pids[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            healthy=$((healthy + 1))
+        fi
+    done
+    if (( healthy < 2 )); then
+        echo "Validator quorum lost; restarting the service" >&2
+        exit 1
+    fi
+    sleep 0.25
+done
+echo "Gateway exited; restarting the service" >&2
+exit 1

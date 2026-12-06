@@ -299,6 +299,84 @@ async fn failing_pending_audit_does_not_block_receipts_or_prior_claims() {
 }
 
 #[tokio::test]
+async fn healthz_reports_local_health_and_caches_remote_quorum() {
+    let root = tempfile::tempdir().unwrap();
+    let settlement = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let local = coordinator(&root.path().join("local.jsonl"), settlement.clone());
+    let (origin, gateway) = serve(local).await;
+    let client = Client::new();
+    let response = client
+        .get(format!("{origin}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap()["ok"], true);
+    gateway.abort();
+
+    let addresses = [[1; 20], [2; 20], [3; 20]];
+    let mut urls = Vec::new();
+    let mut validators = Vec::new();
+    let probes = Arc::new(AtomicUsize::new(0));
+    for address in addresses {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        urls.push(format!(
+            "http://{}/committee",
+            listener.local_addr().unwrap()
+        ));
+        let probes = probes.clone();
+        validators.push(tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/committee/health",
+                axum::routing::get(move || async move {
+                    probes.fetch_add(1, Ordering::Relaxed);
+                    axum::Json(json!({"status":"ok","validator_address":display_hex(&address)}))
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        }));
+    }
+    let stopped = validators.pop().unwrap();
+    stopped.abort();
+    let _ = stopped.await;
+
+    let remote = coordinator(&root.path().join("remote.jsonl"), settlement).with_remote_committee(
+        RemoteCommittee::new(addresses, [&urls[0], &urls[1], &urls[2]]).unwrap(),
+    );
+    let (origin, gateway) = serve(remote).await;
+    let health = || async {
+        let response = client
+            .get(format!("{origin}/healthz"))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let (first, second) = tokio::join!(health(), health());
+    for (status, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["healthy_validators"], 2);
+    }
+    assert_eq!(probes.load(Ordering::Relaxed), 2);
+
+    let stopped = validators.pop().unwrap();
+    stopped.abort();
+    let _ = stopped.await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (status, body) = health().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["healthy_validators"], 1);
+    assert_eq!(probes.load(Ordering::Relaxed), 3);
+    gateway.abort();
+    validators.pop().unwrap().abort();
+}
+
+#[tokio::test]
 async fn unavailable_remote_quorum_does_not_block_gateway_recovery() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("pending-close.jsonl");

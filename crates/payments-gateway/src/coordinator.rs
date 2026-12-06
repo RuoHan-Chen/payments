@@ -133,7 +133,7 @@ pub struct Coordinator {
     audit_attempt: Option<AuditAttempt>,
     audit_records: BTreeMap<u64, AuditRecord>,
     committee: Option<ValidatorCommittee>,
-    remote_committee: Option<RemoteCommittee>,
+    remote_committee: Option<Arc<RemoteCommittee>>,
     committee_records: BTreeMap<u64, CommitteeAttestation>,
     epoch: u64,
     phase: Phase,
@@ -578,8 +578,12 @@ impl Coordinator {
     }
 
     pub fn with_remote_committee(mut self, committee: RemoteCommittee) -> Self {
-        self.remote_committee = Some(committee);
+        self.remote_committee = Some(Arc::new(committee));
         self
+    }
+
+    pub(crate) fn remote_committee(&self) -> Option<Arc<RemoteCommittee>> {
+        self.remote_committee.clone()
     }
 
     pub async fn attest_challenge(
@@ -1754,7 +1758,7 @@ impl Coordinator {
         "escrow_halted":self.escrow_halted,
         "verifier_mode":if self.committee.is_some() || self.remote_committee.is_some() {"committee-2-of-3"} else {"operator"},
         "committee_mode":if self.remote_committee.is_some() {"remote"} else {"local"},
-        "committee_validators":self.remote_committee.as_ref().map(RemoteCommittee::addresses)
+        "committee_validators":self.remote_committee.as_deref().map(RemoteCommittee::addresses)
             .or_else(|| self.committee.as_ref().map(ValidatorCommittee::addresses)).into_iter().flatten().collect::<Vec<_>>(),
         "matrix":cells,"agents":agents,"publishers":publishers,"history":history,"network":network,
         "benchmark":{"url":"https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md","scope":"local benchmark, not HTTP or Hedera throughput"}});

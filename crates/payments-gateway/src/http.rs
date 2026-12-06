@@ -1,4 +1,5 @@
 use crate::{
+    committee::{RemoteCommittee, THRESHOLD},
     coordinator::{Admission, Coordinator, PaymentReceipt},
     display_hex,
     registry::key,
@@ -31,10 +32,14 @@ use tokio::{
     task::JoinSet,
 };
 
+const HEALTH_TTL: Duration = Duration::from_secs(2);
+
 #[derive(Clone)]
 pub struct App {
     coordinator: Arc<Mutex<Coordinator>>,
     state_refresh: Arc<Mutex<()>>,
+    remote_committee: Option<Arc<RemoteCommittee>>,
+    committee_health: Arc<Mutex<Option<(Instant, usize)>>>,
     admissions: Arc<RwLock<()>>,
     origin: String,
     public_origin: Option<String>,
@@ -86,8 +91,10 @@ impl App {
             .build()
             .map_err(|_| Error::Invalid("could not initialize crawler client"))?;
         Ok(Self {
+            remote_committee: coordinator.remote_committee(),
             coordinator: Arc::new(Mutex::new(coordinator)),
             state_refresh: Arc::default(),
+            committee_health: Arc::default(),
             admissions: Arc::default(),
             origin: origin.trim_end_matches('/').into(),
             public_origin: None,
@@ -223,11 +230,42 @@ pub fn router(app: App) -> Router {
         .route("/", get(index))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
+        .route("/healthz", get(healthz))
         .route("/api/da/context", get(da_context))
         .route("/api/da/{epoch}", get(da_by_epoch))
         .route("/api/da/by-hash/{hash}", get(da_by_hash))
         .layer(DefaultBodyLimit::max(2_048))
         .with_state(app)
+}
+
+async fn healthz(State(app): State<App>) -> impl IntoResponse {
+    let Some(committee) = app.remote_committee.as_ref() else {
+        return (
+            StatusCode::OK,
+            Json(json!({"ok":true,"committee_mode":"local"})),
+        );
+    };
+    let mut cached = app.committee_health.lock().await;
+    let healthy = match *cached {
+        Some((checked_at, healthy)) if checked_at.elapsed() < HEALTH_TTL => healthy,
+        _ => {
+            let healthy = committee.healthy_validators().await;
+            *cached = Some((Instant::now(), healthy));
+            healthy
+        }
+    };
+    let ok = healthy >= THRESHOLD;
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(
+            json!({"ok":ok,"committee_mode":"remote","healthy_validators":healthy,"threshold":THRESHOLD}),
+        ),
+    )
 }
 
 async fn da_context(State(app): State<App>) -> impl IntoResponse {
