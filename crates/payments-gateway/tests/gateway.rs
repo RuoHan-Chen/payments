@@ -1198,6 +1198,76 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
 }
 
 #[tokio::test]
+async fn compression_ratio_counts_only_committed_crawls() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let client = Client::new();
+    let crawl = async |page: &str| {
+        client
+            .post(format!("{origin}/api/crawl"))
+            .header("X-Bajillion-Control", "1")
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":page}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let close = || async {
+        client
+            .post(format!("{origin}/api/epochs/close"))
+            .header("X-Bajillion-Control", "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let state = || async {
+        client
+            .get(format!("{origin}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    crawl("first-epoch").await;
+    close().await;
+    assert_eq!(
+        state().await["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.0)
+    );
+
+    crawl("second-epoch-first").await;
+    crawl("second-epoch-second").await;
+    let open = state().await;
+    assert_eq!(open["epoch"], 2);
+    assert_eq!(open["settlement_metrics"]["total_paid_crawls"], 3);
+    assert_eq!(open["settlement_metrics"]["total_committed_epochs"], 1);
+    assert_eq!(
+        open["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.0)
+    );
+
+    close().await;
+    let committed = state().await;
+    assert_eq!(committed["settlement_metrics"]["total_committed_epochs"], 2);
+    assert_eq!(
+        committed["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.5)
+    );
+    app.abort();
+}
+
+#[tokio::test]
 async fn admission_cannot_exceed_cached_escrow_capacity() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("journal.jsonl");

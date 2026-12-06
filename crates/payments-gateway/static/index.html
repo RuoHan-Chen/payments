@@ -226,7 +226,7 @@ function renderAnalytics(s){
   $('latency-caption').textContent='Log-scaled bars · '+fmt(a.samples)+' recent approvals (up to 512) · close times are gateway wall-clock'+(m.last_close_ms==null?' · no timed close yet':'');
   $('latency-chart').replaceChildren(...series.map(([label,ms,isClose])=>measure(label,isClose?seconds(ms):milliseconds(ms),log(ms??0)/max,isClose?'close-fill':'')));
   const total=m.total_paid_crawls, txs=m.total_committed_epochs, settled=s.stats.settledCrawls;
-  const realRatio=txs?settled/txs:null;
+  const realRatio=m.compression_ratio;
   $('batch-value').textContent=realRatio==null?'Awaiting first close':realRatio.toFixed(1)+'× settled compression';
   $('batch-counts').textContent=fmt(total)+' paid crawls · '+fmt(txs)+(s.settlement_mode==='mock'?' mock closes':' on-chain close txs')+' · '+fmt(m.total_claims)+' publisher claims';
   $('batch-note').textContent=realRatio==null?'Compression is measured after a committed epoch.':fmt(settled)+' settled crawls → '+fmt(txs)+' closes · '+(100*(1-txs/settled)).toFixed(1)+'% fewer close transactions than per-crawl settlement (excluding claims and pending crawls).';
@@ -253,7 +253,7 @@ $('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_a
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
 $('avoided-label').textContent=s.settlement_mode==='mock'?'Simulated tx savings':'On-chain txs avoided';
 $('avoided').textContent=txs?fmt(crawls-txs):'0';
-$('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+(crawls/txs).toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
+$('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+s.settlement_metrics.compression_ratio.toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
 $('pairs').textContent=fmt(s.stats.activePairs);$('accrued').textContent='This epoch: '+units(s.stats.epochAccruedTinybars);
 options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s)}
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error)}

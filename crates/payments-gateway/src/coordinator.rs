@@ -1805,7 +1805,7 @@ impl Coordinator {
             "total_paid_crawls":self.accepted.len(),
             "total_committed_epochs":self.history.len(),
             "total_claims":self.claims.len(),
-            "compression_ratio":(!self.history.is_empty()).then(|| self.accepted.len() as f64 / self.history.len().max(1) as f64),
+            "compression_ratio":(!self.history.is_empty()).then(|| self.settled_crawls as f64 / self.history.len() as f64),
         },
         "phase":match self.phase {
             Phase::Open=>"OPEN",Phase::Frozen=>"FROZEN",Phase::Validated=>"VALIDATED",Phase::Submitted=>"SUBMITTED",Phase::Committed=>"ROOT_COMMITTED",
