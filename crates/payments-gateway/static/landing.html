@@ -6,72 +6,77 @@
 <meta name="description" content="Paygent clears x402 micropayments for web crawling and settles them on Hedera in batches.">
 <title>Paygent — Pay per crawl. Settle in batches.</title>
 <style>
-:root{color-scheme:light dark;--paper:#fff;--band:#f4f5f2;--ink:#152a23;--muted:#52645d;--line:#d8dfd8;--sage:#1f6f5b;--tint:#e0eee5;--on-sage:#fff}
-@media(prefers-color-scheme:dark){:root{--paper:#121b17;--band:#1b2720;--ink:#edf4ec;--muted:#a5b8ac;--line:#35483d;--sage:#91d1b3;--tint:#273e32;--on-sage:#12271f}}
+:root{color-scheme:light;--paper:#ffffff;--band:#f8fafc;--surface:#f8fafc;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--blue:#2563eb;--cyan:#0ea5e9;--verified:#047857;--waiting:#b45309;--font:-apple-system,BlinkMacSystemFont,Inter,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
-a{color:var(--sage);text-underline-offset:4px}
-a:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--sage);outline-offset:4px}
+body{margin:0;background:radial-gradient(ellipse 45% 490px at 72% 264px,rgba(37,99,235,.07),transparent 100%),radial-gradient(ellipse 32% 380px at 91% 355px,rgba(14,165,233,.05),transparent 100%),var(--paper);color:var(--ink);font:16px/1.55 var(--font)}
+a{color:var(--blue);text-underline-offset:4px}
+a:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:4px}
 .wrap{width:min(1160px,calc(100% - 56px));margin-inline:auto}
-.bar{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--line)}
+.bar{position:sticky;top:0;z-index:2;background:rgba(255,255,255,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
 .bar .wrap,.nav,.wordmark,.actions{display:flex;align-items:center;gap:22px}
 .bar .wrap{min-height:72px;justify-content:space-between}
-.wordmark{gap:9px;color:var(--ink);text-decoration:none;font:600 19px Georgia,serif;letter-spacing:.16em;white-space:nowrap}
-.wordmark svg{width:24px;height:24px;color:var(--sage)}
-.nav{gap:24px}.nav a{color:var(--muted);font-size:14px;text-decoration:none}.nav a:hover,.nav a:focus-visible{color:var(--sage);text-decoration:underline}
-.pill{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--sage);border-radius:999px;padding:11px 19px;background:var(--sage);color:var(--on-sage);font:600 14px/1.35 system-ui,sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer}
-.pill:hover{filter:brightness(.93)}.pill:disabled{opacity:.55;cursor:wait}.pill.outline{background:transparent;color:var(--sage)}
-.hero{display:grid;grid-template-columns:1fr 1.03fr;gap:30px;align-items:center;min-height:530px;padding-block:55px 63px}
+.wordmark{gap:9px;color:var(--ink);text-decoration:none;font:700 20px var(--font);letter-spacing:-.035em;white-space:nowrap}
+.wordmark svg{width:24px;height:24px;color:var(--blue)}
+.nav{gap:24px}.nav a{color:var(--muted);font-size:14px;text-decoration:none}.nav a:hover,.nav a:focus-visible{color:var(--blue);text-decoration:underline}
+.pill{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--blue);border-radius:8px;padding:11px 17px;background:#2563eb;color:white;font:650 14px/1.35 var(--font);text-decoration:none;white-space:nowrap;cursor:pointer}
+.pill:hover{filter:brightness(.93)}.pill:disabled{opacity:.55;cursor:wait}.pill.outline{background:#ffffff;border-color:#cbd5e1;color:var(--ink)}
+.hero{display:grid;grid-template-columns:1fr 1.03fr;gap:36px;align-items:center;min-height:500px;padding-block:55px 63px}
 h1,h2,h3,p,figure{margin:0}
-h1,h2,h3,.metric strong{font-family:Georgia,"Times New Roman",serif;font-weight:400}
-h1{font-size:clamp(55px,6.3vw,92px);line-height:.99;letter-spacing:-.066em}
-h1 em{font-weight:400;color:var(--sage)}
+h1,h2,h3{font-weight:700;letter-spacing:-.035em}
+h1{font-size:clamp(41px,5.15vw,72px);line-height:1.04;letter-spacing:-.055em}
+h1 span{color:var(--blue);background:linear-gradient(100deg,#1d4ed8 10%,#0369a1 94%);background-clip:text;-webkit-text-fill-color:transparent}
 h2{font-size:clamp(35px,4vw,56px);line-height:1.02;letter-spacing:-.045em}
 h3{font-size:27px;line-height:1.15;letter-spacing:-.025em}
-.eyebrow{margin-bottom:16px;color:var(--sage);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.18em}
+.eyebrow{margin-bottom:16px;color:var(--blue);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.18em}
 .pitch{max-width:445px;margin:24px 0;color:var(--muted);font-size:17px}
 .actions{gap:10px;flex-wrap:wrap}
 .diagram{width:100%;height:auto;display:block}.diagram text{font-family:system-ui,sans-serif;fill:var(--ink);stroke:none}
-.diagram .ink{stroke:var(--ink);stroke-width:1;fill:var(--paper)}
-.diagram .tint{fill:var(--tint);stroke:var(--sage);stroke-width:1}
-.diagram .sage{stroke:var(--sage);fill:none;stroke-width:1}
-.diagram .rail{fill:none;stroke:var(--line);stroke-width:1}
+.diagram .node{fill:#ffffff;stroke:#cbd5e1;filter:drop-shadow(0 2px 3px #1e3a8a12)}
+.diagram .glyph{fill:none;stroke:#1d4ed8;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.diagram .rail{fill:none;stroke:url(#rail-gradient);stroke-width:2}
+.diagram .pin{fill:#2563eb}
 .diagram .label{font-size:10px;font-weight:640;letter-spacing:.04em}
 .diagram .sub{font-size:9px;fill:var(--muted)}
 .diagram [data-stage]{transition:fill .24s,stroke .24s}
-.diagram [data-stage].active{fill:var(--tint);stroke:var(--sage);stroke-width:1.6}
-.diagram .packet{fill:var(--sage);stroke:var(--paper);stroke-width:2;opacity:0;transition:transform .44s ease,opacity .18s}
+.diagram [data-stage].active{fill:#e0f2fe;stroke:var(--cyan);stroke-width:1.6}
+.diagram .packet{fill:var(--cyan);stroke:#cffafe;stroke-width:1.4;filter:drop-shadow(0 0 7px var(--cyan));opacity:0;transition:transform .44s ease,opacity .18s}
 .diagram .packet.active{opacity:1}
-.diagram-controls{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;padding-inline:18px}
+.pipeline-frame{border:1px solid var(--line);border-radius:16px;background:linear-gradient(150deg,#fff,#f8fafc);box-shadow:0 24px 75px #1e3a8a12;overflow:hidden}
+.pipeline-heading{padding:16px 16px 6px;color:var(--ink);font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.pipeline-heading span{color:var(--cyan);margin-right:8px}
+.diagram-controls{border-top:1px solid var(--line);background:#f8fafc;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;padding-inline:18px}
 .diagram-controls button{font-size:12px;padding:6px 12px}
 .diagram-controls p{color:var(--muted);font-size:13px;min-height:3.1em;align-content:center}
 .band{background:var(--band);border-block:1px solid var(--line)}
-.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-block:34px}
-.metric{border-top:1px solid var(--line);padding:20px 24px 4px 0;min-width:0}
-.metric+.metric{border-left:1px solid var(--line);padding-left:24px}
-.metric strong{display:block;font-size:clamp(30px,4vw,51px);line-height:1.1;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding-block:24px}
+.metric,.pillar,.trial-card{border:1px solid var(--line);background:var(--surface);border-radius:12px;transition:border-color .2s,box-shadow .2s}
+.metric:hover,.pillar:hover,.trial-card:hover{border-color:rgba(37,99,235,.25);box-shadow:0 8px 28px #1e3a8a0e}
+.metric{padding:17px;min-width:0}
+
+.metric strong{display:block;color:#0369a1;font:650 clamp(19px,2.8vw,38px)/1.15 var(--mono);letter-spacing:-.07em;font-variant-numeric:tabular-nums}
 .metric p{color:var(--muted);font-size:13px;max-width:220px;margin-top:8px}
 .section{padding-block:72px;border-bottom:1px solid var(--line)}
 .section p:not(.eyebrow){color:var(--muted)}
 section[id],div[id]{scroll-margin-top:86px}
 .trial{display:grid;grid-template-columns:1fr 1.05fr;gap:44px;align-items:start}
 .trial .intro{max-width:360px;margin-top:18px}
-.trial-card{border:1px solid var(--line);padding:24px;border-radius:12px;background:var(--band)}
+.trial-card{padding:24px}
 .trial-card label{display:block;margin-bottom:6px;font-size:13px;font-weight:650}
 .trial-card select{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
 .trial-card [role=status]{margin-top:12px;font-size:14px}
 .result{border-top:1px solid var(--line);margin-top:16px;padding-top:12px;font-size:14px}
-.result>*{margin:5px 0}.result code{overflow-wrap:anywhere;color:var(--ink)}
-#article-preview{white-space:pre-line}.flow{font-size:12px;font-weight:650;color:var(--sage)!important}
+.result>*{margin:5px 0}.result code{overflow-wrap:anywhere;color:#0369a1;font-family:var(--mono)}
+#approval{font:500 13px var(--mono);color:var(--waiting)}
+#article-preview{white-space:pre-line}.flow{font-size:12px;font-weight:650;color:var(--verified)!important}
 .pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:34px}
-.pillar{border-top:1px solid var(--line);padding-top:16px}
-.pillar span{display:block;color:var(--sage);font-size:13px;margin-bottom:12px}.pillar p{margin-top:10px}
+.pillar{padding:20px}
+.pillar span{display:block;color:var(--blue);font-size:13px;margin-bottom:12px}.pillar p{margin-top:10px}
 .proof{display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px;padding-block:26px;font-size:14px}
 .proof span{overflow-wrap:anywhere}
 footer{padding-block:26px;color:var(--muted);font-size:13px}
-@media(max-width:900px){.bar .nav a[href^="#"]{display:none}.hero{gap:16px}.metric+.metric{padding-left:14px}.metric{padding-right:14px}.section{padding-block:52px}}
-@media(max-width:680px){.wrap{width:calc(100% - 36px)}.bar .wrap{min-height:60px;gap:12px}.nav{display:none}.hero,.trial,.pillars{grid-template-columns:1fr}.hero{padding-block:42px 20px;gap:15px}.diagram{max-width:490px;margin-inline:auto}.metrics{grid-template-columns:1fr 1fr;padding-block:18px}.metric:nth-child(3){padding-left:0;border-left:0}.metric{padding-block:12px}.trial{gap:22px}.pillars{gap:20px}.section{padding-block:39px}}
+@media(max-width:900px){.bar .nav a[href^="#"]{display:none}.hero{gap:16px}.metric{padding:12px}.section{padding-block:52px}}
+@media(max-width:680px){.wrap{width:calc(100% - 36px)}.bar .wrap{min-height:60px;gap:12px}.nav{display:none}.hero,.trial,.pillars{grid-template-columns:1fr}.hero{padding-block:42px 20px;gap:15px}.diagram{max-width:490px;margin-inline:auto}.metrics{grid-template-columns:1fr 1fr;padding-block:18px}.metric{padding-block:12px}.trial{gap:22px}.pillars{gap:20px}.section{padding-block:39px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.diagram [data-stage],.diagram .packet{transition:none}}
 </style>
 </head>
@@ -79,7 +84,7 @@ footer{padding-block:26px;color:var(--muted);font-size:13px}
 <header class="bar">
   <div class="wrap">
     <a class="wordmark" href="/" aria-label="Paygent home">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 7 12 2l10 5zM4 10h16M5 21h14M7 10v9m5-9v9m5-9v9"/></svg>PAYGENT
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 7 8-4 8 4v5l-8 4-8-4zm0 5v5l8 4 8-4v-5M12 8v4m-2-2h4"/></svg>Paygent
     </a>
     <nav class="nav" aria-label="Primary"><a href="#architecture">Architecture</a><a href="#performance">Performance</a><a href="/dashboard">Live Console</a><a href="/docs">Docs</a></nav>
     <a class="pill" href="/dashboard">Open Console</a>
@@ -89,36 +94,62 @@ footer{padding-block:26px;color:var(--muted);font-size:13px}
   <section class="wrap hero" aria-labelledby="hero-heading">
     <div>
       <p class="eyebrow">Payment infrastructure for the agentic web</p>
-      <h1 id="hero-heading">Pay per crawl.<br>Settle in <em>batches.</em></h1>
+      <h1 id="hero-heading">Pay per crawl.<br><span>Settle in batches.</span></h1>
       <p class="pitch">Paygent gives AI agents millisecond receipts for paid web requests using x402 v2 and Bajillion cryptographic clearing. Built for a web of thousands of publishers and millions of agents, it batches each epoch into one Hedera close transaction.</p>
       <div class="actions"><a class="pill" href="/dashboard">Open Console</a><a class="pill outline" href="#try">Try a paid crawl</a></div>
     </div>
-    <figure>
-      <svg class="diagram" viewBox="0 0 580 390" role="img" aria-labelledby="diagram-title diagram-desc">
+    <figure class="pipeline-frame">
+      <div class="pipeline-heading"><span aria-hidden="true">●</span>Payment lifecycle</div>
+      <svg class="diagram" viewBox="0 0 580 206" role="img" aria-labelledby="diagram-title diagram-desc">
         <title id="diagram-title">Paygent clearing architecture</title>
         <desc id="diagram-desc">An x402 request and signed retry enter four sharded lanes and their write-ahead logs. A two-of-three validator quorum approves the Hedera EVM close and publishers claim using Merkle proofs.</desc>
-        <path class="ink" d="M40 117 290 38l250 79Z"/>
-        <path class="rail" d="M62 112 290 49l228 63M25 338h530M38 351h504M52 364h476"/>
-        <rect class="ink" x="40" y="117" width="500" height="31"/>
-        <text x="290" y="136" class="label" text-anchor="middle" style="letter-spacing:.24em">PAYGENT CLEARING PIPELINE</text>
-        <path class="ink" d="M52 148h476v13H52zM36 314h508v24H36z"/>
-        <path class="ink" data-stage="0" d="M62 161h76v153H62z"/>
-        <path class="ink" data-stage="1" d="M157 161h76v153h-76z"/>
-        <path class="tint" data-stage="2" d="M252 161h76v153h-76z"/>
-        <path class="ink" data-stage="3" d="M347 161h76v153h-76z"/>
-        <path class="ink" data-stage="4" d="M442 161h76v153h-76z"/>
-        <path class="rail" d="M66 174h68m27 0h68m122 0h68m27 0h68M66 301h68m27 0h68m122 0h68m27 0h68"/>
-        <path class="sage" d="M256 174h68m-68 127h68M100 238h380"/>
-        <g text-anchor="middle">
-          <text x="100" y="195" class="sub">01</text><text x="195" y="195" class="sub">02</text><text x="290" y="195" class="sub">03</text><text x="385" y="195" class="sub">04</text><text x="480" y="195" class="sub">05</text>
-          <text x="100" y="263" class="label">x402</text><text x="100" y="278" class="sub">402 / retry</text>
-          <text x="195" y="263" class="label">4 lanes</text><text x="195" y="278" class="sub">Sharded + WAL</text>
-          <text x="290" y="263" class="label">2-of-3 quorum</text><text x="290" y="278" class="sub">ECDSA validators</text>
-          <text x="385" y="263" class="label">Hedera EVM</text><text x="385" y="278" class="sub">Epoch close</text>
-          <text x="480" y="263" class="label">Publisher</text><text x="480" y="278" class="sub">Merkle claim</text>
+        <defs>
+          <linearGradient id="rail-gradient" gradientUnits="userSpaceOnUse" x1="65" x2="513"><stop stop-color="#2563eb"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient>
+          <pattern id="pipeline-grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#dbeafe"/></pattern>
+        </defs>
+        <rect width="580" height="230" fill="url(#pipeline-grid)"/>
+        <path class="rail" d="M65 105h448"/>
+        <g transform="translate(65 0)">
+          <rect class="node" data-stage="0" x="-48" y="39" width="96" height="145" rx="12"/>
+          <circle cx="0" cy="56" r="9" fill="#eff6ff"/><text y="59" class="sub" text-anchor="middle">1</text>
+          <path class="glyph" transform="translate(0 84)" d="M-12 -8h24v16h-24zm4 5h16m-16 6h8"/>
+          <circle class="pin" cy="105" r="3"/>
+          <text x="0" y="133" class="label" text-anchor="middle">x402 edge</text>
+          <text x="0" y="151" class="sub" text-anchor="middle">402 + retry</text>
         </g>
-        <path class="sage" d="M86 212h28v19H86zm4 5h20m-20 5h12m78-9h30m-30 5h30m-30 5h30m-30 5h30m99-17v16m-9-11 9-5 9 5m-22 12 4-3 5 5m8-1 5-5 4 3m69-13h24v18h-24zm5 5h14m69 11 12-18 12 18m-24 0h24"/>
-        <circle class="packet" id="payment-packet" cx="100" cy="238" r="5"/>
+        <g transform="translate(177 0)">
+          <rect class="node" data-stage="1" x="-48" y="39" width="96" height="145" rx="12"/>
+          <circle cx="0" cy="56" r="9" fill="#eff6ff"/><text y="59" class="sub" text-anchor="middle">2</text>
+          <path class="glyph" transform="translate(0 84)" d="M-13 -9h26m-26 6h26m-26 6h26m-26 6h26"/>
+          <circle class="pin" cy="105" r="3"/>
+          <text x="0" y="133" class="label" text-anchor="middle">4 lanes</text>
+          <text x="0" y="151" class="sub" text-anchor="middle">Shards + WAL</text>
+        </g>
+        <g transform="translate(289 0)">
+          <rect class="node" data-stage="2" x="-48" y="39" width="96" height="145" rx="12"/>
+          <circle cx="0" cy="56" r="9" fill="#eff6ff"/><text y="59" class="sub" text-anchor="middle">3</text>
+          <path class="glyph" transform="translate(0 84)" d="M0 -11 12 -4v8L0 11l-12-7v-8zm-5 11 3 3 6-6"/>
+          <circle class="pin" cy="105" r="3"/>
+          <text x="0" y="133" class="label" text-anchor="middle">2-of-3 quorum</text>
+          <text x="0" y="151" class="sub" text-anchor="middle">Validator votes</text>
+        </g>
+        <g transform="translate(401 0)">
+          <rect class="node" data-stage="3" x="-48" y="39" width="96" height="145" rx="12"/>
+          <circle cx="0" cy="56" r="9" fill="#eff6ff"/><text y="59" class="sub" text-anchor="middle">4</text>
+          <path class="glyph" transform="translate(0 84)" d="M-12-10h24v20h-24zm7 5v10m10-10v10m-10-5h10"/>
+          <circle class="pin" cy="105" r="3"/>
+          <text x="0" y="133" class="label" text-anchor="middle">Hedera EVM</text>
+          <text x="0" y="151" class="sub" text-anchor="middle">Epoch close</text>
+        </g>
+        <g transform="translate(513 0)">
+          <rect class="node" data-stage="4" x="-48" y="39" width="96" height="145" rx="12"/>
+          <circle cx="0" cy="56" r="9" fill="#eff6ff"/><text y="59" class="sub" text-anchor="middle">5</text>
+          <path class="glyph" transform="translate(0 84)" d="M0-10v6m0 0-10 9m10-9 10 9M-13 6h6m14 0h6"/>
+          <circle class="pin" cy="105" r="3"/>
+          <text x="0" y="133" class="label" text-anchor="middle">Publisher</text>
+          <text x="0" y="151" class="sub" text-anchor="middle">Merkle claim</text>
+        </g>
+        <circle class="packet" id="payment-packet" cx="65" cy="105" r="5"/>
       </svg>
       <figcaption class="diagram-controls">
         <button class="pill outline" type="button" id="play-flow" aria-controls="flow-caption">Play flow</button>
@@ -163,7 +194,7 @@ footer{padding-block:26px;color:var(--muted);font-size:13px}
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-let agentId;
+let crawlState;
 const flow=$('flow-caption'), packet=$('payment-packet'), play=$('play-flow');
 const columns=[...document.querySelectorAll('[data-stage]')];
 const stages=[
@@ -177,7 +208,7 @@ const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 let nextStage;
 function showStage(stage,caption){
   columns.forEach((column,index)=>column.classList.toggle('active',index===stage));
-  packet.style.transform='translateX('+95*stage+'px)';
+  packet.style.transform='translateX('+112*Math.max(0,stage)+'px)';
   packet.classList.toggle('active',stage>=0);
   flow.textContent=caption;
 }
@@ -207,8 +238,23 @@ async function json(url,options){
   if(!r.ok)throw new Error(data.error||'Request failed ('+r.status+')');
   return data;
 }
-async function load(){
+function fundedAgent(s,publisherId){
+  const publisher=s.publishers.find(p=>p.id===publisherId);
+  if(!publisher)return;
+  const price=BigInt(publisher.priceTinybars);
+  return s.agents.find(a=>BigInt(a.remainingTinybars)>=price&&
+    (a.payerEscrow?BigInt(a.payerEscrow.balance)>=price&&a.payerEscrow.forcedAt===0:s.settlement_mode!=='evm'));
+}
+function updateCrawlAvailability(announce=true){
+  const available=Boolean(crawlState&&fundedAgent(crawlState,$('publisher').value));
+  $('run').disabled=!available;
+  if(!available)$('crawl-status').textContent='No funded crawler is available for this publisher.';
+  else if(announce&&$('result').hidden)$('crawl-status').textContent='No wallet or control token required.';
+}
+$('publisher').addEventListener('change',()=>updateCrawlAvailability());
+async function load(announce=true){
   const s=await json('/api/state',{cache:'no-store'});
+  crawlState=s;
   const p50=s.approval_latency.p50_ms, ratio=s.settlement_metrics.compression_ratio, hedera=s.chain_id===296&&s.settlement_mode==='evm';
   $('latency').textContent=Number.isFinite(p50)?p50.toFixed(2)+' ms':'<10 ms';
   $('latency-note').textContent=Number.isFinite(p50)?'Live measurement.':'Target only; no live samples yet.';
@@ -221,16 +267,18 @@ async function load(){
   }
   if($('publisher').disabled){
     const publishers=s.publishers.map(p=>new Option(p.name+(p.deliveryMode==='mock'?' · Sample content':''),p.id));
-    agentId=s.agents.find(a=>Number(a.remainingTinybars)>0)?.id;
     $('publisher').replaceChildren(...publishers);
     $('publisher').disabled=!publishers.length;
-    $('run').disabled=!agentId||!publishers.length;
-    if($('run').disabled)$('crawl-status').textContent='No funded crawler or publisher is available.';
   }
+  updateCrawlAvailability(announce);
 }
 $('crawl').addEventListener('submit',async e=>{
   e.preventDefault();
-  if(!agentId||$('run').disabled)return;
+  if(!crawlState||$('run').disabled)return;
+  const publisherId=$('publisher').value;
+  const agentId=fundedAgent(crawlState,publisherId)?.id;
+  if(!agentId)return;
+  $('publisher').disabled=true;
   $('run').disabled=true;$('result').hidden=true;$('crawl-status').textContent='Requesting and paying for the page…';
   clearTimeout(nextStage);
   play.disabled=true;
@@ -238,7 +286,7 @@ $('crawl').addEventListener('submit',async e=>{
   const started=performance.now();
   try{
     const r=await json('/api/crawl',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({agentId,publisherId:$('publisher').value,page:'today'})});
+      body:JSON.stringify({agentId,publisherId,page:'today'})});
     const id=r.paymentResponse.commitmentId;
     $('receipt').textContent=id;
     $('article-preview').textContent=r.articlePreview||'Page unlocked; no text preview is available for this origin.';
@@ -250,13 +298,13 @@ $('crawl').addEventListener('submit',async e=>{
       await new Promise(resolve=>setTimeout(resolve,Math.max(0,320-(performance.now()-started))));
     }
     showStage(1,'Your crawl · Receipt verified. This action does not close the epoch.');
-    await load().catch(()=>{});
   }catch(error){
     $('crawl-status').textContent=error.message;
     showStage(-1,'Your crawl · The gateway did not return a verified receipt.');
   }finally{
+    $('publisher').disabled=false;
+    await load(false).catch(()=>{$('run').disabled=!fundedAgent(crawlState,$('publisher').value)});
     play.disabled=false;
-    $('run').disabled=false;
   }
 });
 load().catch(()=>{$('crawl-status').textContent='Live gateway data is temporarily unavailable.'});

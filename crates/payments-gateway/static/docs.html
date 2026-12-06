@@ -5,22 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Developer docs | Paygent</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--subtle:#f4f5f2;--border:#d9e0db;--text:#33443e;--heading:#152a23;--muted:#546760;--link:#1f6f5b;--code-bg:#192922;--code-head:#24392e;--code-text:#e9f4ed;--inline:#edf1eb;--ok:#1f6f5b;--ok-bg:#e9f2eb}
-@media(prefers-color-scheme:dark){:root{--bg:#121b17;--subtle:#1b2720;--border:#35483d;--text:#c3d2c9;--heading:#edf4ec;--muted:#a5b8ac;--link:#8fd4b6;--code-bg:#0e1712;--code-head:#1b2a21;--inline:#24392e;--ok:#8fd4b6;--ok-bg:#273e32}}
+:root{color-scheme:light;--bg:#ffffff;--subtle:#f8fafc;--surface:#f8fafc;--border:#e2e8f0;--text:#475569;--heading:#0f172a;--muted:#64748b;--link:#1d4ed8;--accent:#2563eb;--cyan:#0ea5e9;--ok:#047857;--ok-bg:#ecfdf5 ;--code-bg:#f8fafc;--code-head:#ffffff;--code-text:#0f172a;--inline:#eff6ff}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,Inter,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--link);text-decoration:none;overflow-wrap:anywhere}a:hover{text-decoration:underline}
 a:focus-visible,button:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:3px}
-code,pre{font:13px/1.55 ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+code,pre{font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
 :not(pre)>code{background:var(--inline);padding:1px 5px;border-radius:4px;font-size:12.5px;color:var(--heading)}
-.topbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;border-bottom:1px solid var(--border);background:var(--bg)}
-.brand{font:600 15px Georgia,serif;letter-spacing:.17em;color:var(--heading);white-space:nowrap}
-.topbar nav{display:flex;gap:20px;font-size:14px}.topbar nav a{color:var(--muted);padding:17px 0;border-bottom:2px solid transparent}.topbar nav a:hover{color:var(--heading);text-decoration:none}.topbar nav a[aria-current]{color:var(--heading);border-bottom-color:var(--heading)}
+.topbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;border-bottom:1px solid var(--border);background:rgba(255,255,255,.88);backdrop-filter:blur(12px)}
+.brand{display:inline-flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:-.035em;color:var(--heading);white-space:nowrap}
+.brand svg{width:21px;height:21px;color:var(--link)}
+.topbar nav{display:flex;gap:20px;font-size:14px}.topbar nav a{color:var(--muted);padding:17px 0;border-bottom:2px solid transparent}.topbar nav a:hover{color:var(--heading);text-decoration:none}.topbar nav a[aria-current]{color:var(--link);border-bottom-color:var(--accent)}
 .layout{display:grid;grid-template-columns:220px minmax(0,1fr);max-width:1120px;margin:0 auto}
 aside{position:sticky;top:56px;align-self:start;padding:32px 16px 32px 24px;font-size:14px}
 aside p{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--heading)}aside ol{list-style:none;margin:0;padding:0}aside li a{display:block;padding:4px 10px;margin-left:-10px;color:var(--muted);border-radius:5px}aside li a:hover{background:var(--subtle);color:var(--heading);text-decoration:none}
 main{padding:40px 32px 96px;max-width:760px;min-width:0}
-h1,h2,h3{color:var(--heading);margin:0;font-weight:600}h1{font:400 46px/1.1 Georgia,serif;letter-spacing:-.04em}h2{font-size:20px;margin-top:48px;padding-top:8px;scroll-margin-top:72px}h3{font-size:15px;margin-top:24px}
+h1,h2,h3{color:var(--heading);margin:0;font-weight:600}h1{font-size:42px;line-height:1.12;font-weight:700;letter-spacing:-.04em}h2{font-size:20px;margin-top:48px;padding-top:8px;scroll-margin-top:72px}h3{font-size:15px;margin-top:24px}
 p{margin:12px 0}.lead{font-size:17px;color:var(--muted);margin-top:8px}.muted{color:var(--muted)}.note{font-size:14px;color:var(--muted);border-left:2px solid var(--border);padding-left:12px}
 .facts{border:1px solid var(--border);border-radius:6px;margin:16px 0 8px;display:grid;grid-template-columns:150px minmax(0,1fr);font-size:14px}
 .facts dt,.facts dd{margin:0;padding:9px 14px;border-top:1px solid var(--border)}.facts dt:first-of-type,.facts dt:first-of-type+dd{border-top:0}.facts dt{color:var(--muted);background:var(--subtle)}.facts dd{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:13px;overflow-wrap:anywhere;color:var(--heading)}
@@ -29,9 +29,9 @@ p{margin:12px 0}.lead{font-size:17px;color:var(--muted);margin-top:8px}.muted{co
 .steps strong{color:var(--heading);font-weight:600;margin-right:6px}
 .code{margin:12px 0 20px;border-radius:6px;overflow:hidden;background:var(--code-bg)}
 .code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px 6px 14px;background:var(--code-head);border-bottom:1px solid rgba(255,255,255,.06)}
-.code-head h3{margin:0;font-size:12px;font-weight:500;color:#a3acb9}
+.code-head h3{margin:0;font-size:12px;font-weight:500;color:#475569}
 pre{margin:0;padding:14px 16px;color:var(--code-text);overflow:auto}
-button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transparent;border:1px solid rgba(255,255,255,.14);border-radius:4px;padding:5px 9px;cursor:pointer}button:hover{background:rgba(255,255,255,.08);color:#fff}
+button{font:12px/1 inherit;font-family:inherit;color:#334155;background:transparent;border:1px solid #cbd5e1;border-radius:4px;padding:5px 9px;cursor:pointer}button:hover{background:#eff6ff;color:#1d4ed8}
 .endpoints{width:100%;border-collapse:collapse;font-size:14px;margin:16px 0}
 .endpoints td{padding:10px 0;border-top:1px solid var(--border);vertical-align:top}.endpoints tr:first-child td{border-top:0}.endpoints td:first-child{width:46%;padding-right:16px}
 .method{display:inline-block;font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--ok);background:var(--ok-bg);padding:3px 5px;border-radius:3px;margin-right:6px;vertical-align:1px}
@@ -42,7 +42,7 @@ button{font:12px/1 inherit;font-family:inherit;color:#c9d1dc;background:transpar
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/" aria-label="Paygent home">PAYGENT</a>
+  <a class="brand" href="/" aria-label="Paygent home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 7 8-4 8 4v5l-8 4-8-4zm0 5v5l8 4 8-4v-5M12 8v4m-2-2h4"/></svg>Paygent</a>
   <nav aria-label="Primary"><a href="/">Home</a><a href="/dashboard">Console</a><a href="/docs" aria-current="page">Docs</a></nav>
 </header>
 <div class="layout">

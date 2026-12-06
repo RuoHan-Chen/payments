@@ -4,6 +4,20 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../crates/payments-gateway/static/index.html', import.meta.url), 'utf8');
+const landing = readFileSync(new URL('../crates/payments-gateway/static/landing.html', import.meta.url), 'utf8');
+test('public crawl selects an agent that can afford the selected publisher', () => {
+  const select = runInNewContext(landing.match(/^function fundedAgent[\s\S]*?^\}/m)[0] + '\nfundedAgent');
+  const publishers = [{id: 'city-desk', priceTinybars: '20'}];
+  const agents = [
+    {id: 'small-budget', remainingTinybars: '19', payerEscrow: {balance: 100, forcedAt: 0}},
+    {id: 'no-escrow', remainingTinybars: '100'},
+    {id: 'underfunded', remainingTinybars: '100', payerEscrow: {balance: 19, forcedAt: 0}},
+    {id: 'exiting', remainingTinybars: '100', payerEscrow: {balance: 100, forcedAt: 1}},
+    {id: 'funded', remainingTinybars: '20', payerEscrow: {balance: 20, forcedAt: 0}},
+  ];
+  assert.equal(select({publishers, agents, settlement_mode:'evm'}, 'city-desk').id, 'funded');
+  assert.equal(select({publishers, agents, settlement_mode:'mock'}, 'city-desk').id, 'no-escrow');
+});
 const canExecuteForced = runInNewContext(html.match(/^function canExecuteForced[^\n]+/m)[0] + '\ncanExecuteForced');
 
 test('zero-balance forced requests can be cleared at the deadline or on halt', () => {
