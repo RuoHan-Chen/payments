@@ -50,6 +50,10 @@ pub struct Manifest {
     pub total_payout: u128,
     pub active_pairs: usize,
     pub payouts: Vec<Payout>,
+    #[serde(default)]
+    pub payer_debits: Vec<(Address, u64)>,
+    #[serde(default)]
+    pub withdrawals: Vec<(Address, u64)>,
 }
 
 mod decimal_u128 {

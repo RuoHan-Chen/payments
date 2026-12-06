@@ -42,17 +42,26 @@ rpc_call anvil_setBalance "$operator" 0x56bc75e2d63100000 >/dev/null
 forge build --root "$root/contracts"
 send=(cast send --rpc-url "$rpc" --unlocked --from "$deployer" --json)
 deploy() {
-    local code
-    code=$(jq -er '.bytecode.object' "$root/contracts/out/$1.sol/$1.json")
-    "${send[@]}" --create "$code" 'constructor(address)' "$2" | jq -er '.contractAddress'
+    local contract=$1 code
+    shift
+    code=$(jq -er '.bytecode.object' "$root/contracts/out/$contract.sol/$contract.json")
+    "${send[@]}" --create "$code" "$@" | jq -er '.contractAddress'
 }
-verifier=$(deploy OperatorVerifier "$operator")
-BAJILLION_ESCROW=$(deploy BajillionEscrow "$verifier")
+verifier=$(deploy OperatorVerifier 'constructor(address)' "$operator")
+BAJILLION_ESCROW=$(deploy BajillionEscrow 'constructor(address,uint64)' "$verifier" 60)
 # Local Anvil uses one wei per displayed tinybar.
-"${send[@]}" "$BAJILLION_ESCROW" 'deposit()' --value 100000000 >/dev/null
+wallets=$(cast wallet new --number 5 --json)
+BAJILLION_PAYERS=$(jq -er 'map(.address) | join(",")' <<<"$wallets")
+BAJILLION_PAYER_KEYS=$(jq -er 'map(.private_key) | join(",")' <<<"$wallets")
+unset wallets
+IFS=, read -ra payers <<<"$BAJILLION_PAYERS"
+for payer in "${payers[@]}"; do
+    rpc_call anvil_setBalance "$payer" 0x56bc75e2d63100000 >/dev/null
+    "${send[@]}" "$BAJILLION_ESCROW" 'depositFor(address)' "$payer" --value 20000000 >/dev/null
+done
 
 BAJILLION_PAYOUTS=$(jq -er '.[1:6] | join(",")' "$session/accounts.json")
-export BAJILLION_ESCROW BAJILLION_EVM_KEY BAJILLION_PAYOUTS
+export BAJILLION_ESCROW BAJILLION_EVM_KEY BAJILLION_PAYOUTS BAJILLION_PAYERS BAJILLION_PAYER_KEYS
 export BAJILLION_OPERATOR_KEY=$(openssl rand -hex 32)
 export BAJILLION_DEMO_SEED=$(openssl rand -hex 32)
 export BAJILLION_CHAIN_ID=31337 BAJILLION_RPC_URL="$rpc" BAJILLION_JOURNAL="$session/journal.jsonl"

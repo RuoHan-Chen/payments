@@ -80,9 +80,56 @@ async fn main() -> Result<()> {
         )
     };
 
+    let payers: Vec<Address> = if settlement.is_mock() {
+        (21..26)
+            .map(|n| {
+                let mut address = [0; 20];
+                address[19] = n;
+                address
+            })
+            .collect()
+    } else {
+        required("BAJILLION_PAYERS")?
+            .split(',')
+            .map(|s| parse_hex(s.trim()))
+            .collect::<Result<_>>()?
+    };
+    if payers.len() != 5 {
+        return Err(Error::Invalid("BAJILLION_PAYERS needs five addresses"));
+    }
+    let mut withdrawal_signers = BTreeMap::new();
+    if let Ok(keys) = env::var("BAJILLION_PAYER_KEYS") {
+        if settlement.is_mock() {
+            return Err(Error::Invalid("withdrawal demo requires EVM settlement"));
+        }
+        let keys = keys
+            .split(',')
+            .map(|s| parse_hex(s.trim()))
+            .collect::<Result<Vec<_>>>()?;
+        if keys.len() != payers.len() {
+            return Err(Error::Invalid("BAJILLION_PAYER_KEYS needs five keys"));
+        }
+        let rpc = env::var("BAJILLION_RPC_URL")
+            .unwrap_or_else(|_| "https://testnet.hashio.io/api".into());
+        for (i, (secret, payer)) in keys.into_iter().zip(&payers).enumerate() {
+            let client = EvmMerkleSettlement::connect(
+                rpc.clone(),
+                settlement.network_info().clone(),
+                secret,
+            )
+            .await?;
+            if client.sender() != *payer {
+                return Err(Error::Invalid(
+                    "withdrawal signer does not match payer address",
+                ));
+            }
+            withdrawal_signers.insert(format!("agent-{}", i + 1), client);
+        }
+    }
     let mut agents = BTreeMap::new();
     let mut signers = BTreeMap::new();
-    for i in 1..=5 {
+    for (index, payer_address) in payers.into_iter().enumerate() {
+        let i = index + 1;
         let id = format!("agent-{i}");
         let key = demo_key(&demo_seed, &id)?;
         agents.insert(
@@ -90,6 +137,7 @@ async fn main() -> Result<()> {
             Agent {
                 name: format!("Crawler {i}"),
                 public_key: key_bytes(&key.public_key()),
+                payer_address,
                 budget_tinybars: 1_000_000,
             },
         );
@@ -158,9 +206,13 @@ async fn main() -> Result<()> {
     coordinator.recover().await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?;
+    let app = App::new(coordinator, origin.clone(), signers, namespace.as_bytes())?
+        .with_withdrawal_signers(withdrawal_signers);
     eprintln!("Bajillion gateway listening at {origin}");
-    axum::serve(listener, router(app)).await?;
+    tokio::select! {
+        result = axum::serve(listener, router(app.clone())) => result?,
+        () = app.watch_forced_exits(std::time::Duration::from_secs(2)) => (),
+    }
     Ok(())
 }
 

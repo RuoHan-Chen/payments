@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Agent {
     pub name: String,
     pub public_key: [u8; 32],
+    #[serde(default)]
+    pub payer_address: Address,
     pub budget_tinybars: u64,
 }
 
@@ -43,10 +45,14 @@ pub fn key_bytes(key: &PublicKey) -> [u8; 32] {
 impl Registry {
     pub fn validate(&self) -> Result<()> {
         let mut keys = BTreeSet::new();
+        let mut payers = BTreeSet::new();
         for agent in self.agents.values() {
             key(&agent.public_key)?;
             if !keys.insert(agent.public_key) {
                 return Err(Error::Invalid("duplicate identity key"));
+            }
+            if agent.payer_address == [0; 20] || !payers.insert(agent.payer_address) {
+                return Err(Error::Invalid("invalid or duplicate payer address"));
             }
         }
         for publisher in self.publishers.values() {

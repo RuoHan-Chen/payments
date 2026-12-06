@@ -13,6 +13,12 @@
 
 The dashboard's **Simulate Omission Challenge** uses a real paid receipt to verify an opening against a deliberately incorrect matrix. It does not submit a transaction or change the live epoch. The updated escrow supports a permanent halt by the owner or a committee attestation to a challenge hash, without blocking claims against existing roots. Solidity verifies the attestation, not the Commonware proof itself. The existing Testnet escrow supports swapping its verifier but predates the halt function; halting is exercised locally.
 
+**Milestone 4: payer escrow and withdrawals.** Each agent maps to its own EVM payer address. The gateway caps new admissions using cached payer funding, less open-epoch spend and any pending soft withdrawal. A forced request blocks new admissions for that payer once observed. Each committee close binds the exact payer debits and cooperative withdrawals. A soft request moves funds into a separate pull claim when a paid epoch closes; if no paid epoch closes, the payer can use the forced exit instead. A payer can exit after the on-chain delay or immediately on halt. Finalized publisher and withdrawal claims stay available.
+
+Set `forcedWithdrawDelay` long enough for detection, verification, and close finality. The gateway polls for forced requests every two seconds while the epoch has paid activity, including requests submitted directly on-chain, and attempts an immediate close if a payer with accrued spend requests an exit. It also checks a payer's current on-chain funding and pending exit before admitting their first payment in an epoch. If the close lands before execution, the payer withdraws only the unspent balance and the signer covers no shortfall. On halt, execution still returns the entire remaining payer escrow.
+
+If the close misses the exit window, the payer can still exit unilaterally after the delay. The next verified close can recover by supplying the shortfall from the settlement signer, not from other payers' deposits. The native escrow refunds any excess to the close sender, so a deposit mined after the signer calculated the shortfall does not invalidate the close. The fallback prevents a permanent settlement freeze when the signer can fund the shortfall, but a missed window can still shift the cost to the signer. A forced request supersedes any cooperative withdrawal not yet reserved; finalized claims are unaffected.
+
 ### Quickstart: local Anvil
 
 Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq`, `curl`, and OpenSSL. From the repo root:
@@ -21,11 +27,11 @@ Install the repository's Rust toolchain, Foundry (`anvil`, `forge`, `cast`), `jq
 bash scripts/demo-anvil.sh
 ```
 
-Open **http://127.0.0.1:3000/**. The script starts a fresh local chain on port 8545, deploys both contracts, funds the escrow, and runs the gateway. It generates ephemeral local keys and writes the journal under your home directory. Press Ctrl-C to stop both processes; use a fresh run for a clean demo. Set `BAJILLION_ANVIL_PORT` to move the local RPC port if needed. Anvil uses 1 wei per displayed tinybar; no real HBAR is involved.
+Open **http://127.0.0.1:3000/**. The script starts a fresh local chain on port 8545, deploys both contracts, funds five segregated payer accounts, and runs the gateway. It generates ephemeral local keys and writes the journal under your home directory. Press Ctrl-C to stop both processes; use a fresh run for a clean demo. Set `BAJILLION_ANVIL_PORT` to move the local RPC port if needed. Anvil uses 1 wei per displayed tinybar; no real HBAR is involved. To try a withdrawal, run a paid crawl, use **Request Soft** in **Payer Escrow & Withdrawals**, close the epoch, then use **Claim Withdrawal**. To try the escape hatch, use **Request Forced**, wait 60 seconds, then use **Execute Forced**.
 
 ### Quickstart: Hedera Testnet
 
-Use a funded **testnet-only** ECDSA account and deploy `OperatorVerifier` with its EVM address, then deploy `BajillionEscrow` with the verifier address. Fund the escrow by calling `deposit()`; at the JSON-RPC boundary **1 HBAR = 10¹⁸ weibars**, while the escrow credits **100,000,000 tinybars**. Supply these environment variables locally (never commit keys):
+For Milestone 4, use a funded **testnet-only** ECDSA account and deploy a new verifier and `BajillionEscrow` with the verifier address and a forced withdrawal delay in seconds. Fund each payer via `depositFor(address)`; at the JSON-RPC boundary **1 HBAR = 10¹⁸ weibars**, while the escrow credits **100,000,000 tinybars**. The legacy demo contracts below and their journals are not compatible with this configuration. Supply these environment variables locally (never commit keys):
 
 | Variable | Value |
 | --- | --- |
@@ -33,6 +39,8 @@ Use a funded **testnet-only** ECDSA account and deploy `OperatorVerifier` with i
 | `BAJILLION_EVM_KEY` | Funded Testnet operator's ECDSA private key |
 | `BAJILLION_OPERATOR_KEY` and `BAJILLION_DEMO_SEED` | Two distinct random 32-byte hex values (e.g. generate each with `openssl rand -hex 32`) |
 | `BAJILLION_PAYOUTS` | Five comma-separated EVM addresses in order: City Desk, Field Notes, Market Wire, Science Review, Tech Brief |
+| `BAJILLION_PAYERS` | Five distinct comma-separated EVM addresses in crawler order, independent of their Ed25519 identities |
+| `BAJILLION_PAYER_KEYS` | Optional five comma-separated demo ECDSA keys in the same order. Each account needs gas to use the withdrawal buttons. Omit for read-only payer inspection. |
 | `BAJILLION_CHAIN_ID` and `BAJILLION_RPC_URL` | Default to `296` and `https://testnet.hashio.io/api` |
 | `BAJILLION_JOURNAL` | A persistent path dedicated to this escrow and registry; keep the same keys, namespace, and publisher addresses on restart |
 | `BAJILLION_HCS_TOPIC_ID` and `BAJILLION_HCS_OPERATOR_ID` | Optional Testnet HCS topic and payer account IDs in `0.0.x` form; omit the topic to disable auditing |
@@ -43,7 +51,9 @@ Run `cargo run -p payments-gateway` and open port 3000 locally. The operator con
 
 For HCS, run `npm ci --prefix scripts --ignore-scripts` once with Node 24 and launch from the repository root so the gateway can find `scripts/hcs-submit.mjs` (override with `BAJILLION_HCS_HELPER`). The helper's `create` command creates a Testnet topic restricted to the operator's submit key. The gateway journals a native transaction ID before submission and checks the exact message and topic against Mirror Node before publishing the EVM close. On an HCS error, retry the same frozen epoch: the gateway reuses the transaction ID. It will not allocate a replacement for an unverified expired ID; reconcile the existing transaction before manual recovery.
 
-#### Verified Testnet deployment (chain ID 296)
+#### Verified Testnet deployment through Milestone 3 (chain ID 296)
+
+Milestone 4 was tested on Anvil but not deployed on Testnet. The deployment estimates at the quoted gas price exceeded the available Testnet operator balance; no migration or new Testnet transactions were attempted.
 
 | Step | Result | Transaction |
 | --- | --- | --- |

@@ -63,6 +63,15 @@ pub struct PublishedClose {
 pub(crate) type CloseHistory = BTreeMap<u64, (Manifest, String)>;
 pub(crate) type Claims = BTreeMap<(u64, Address), String>;
 
+#[derive(Clone, Copy, Default, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayerEscrow {
+    pub balance: u64,
+    pub soft_amount: u64,
+    pub forced_at: u64,
+    pub claimable: u64,
+}
+
 #[async_trait]
 pub trait SettlementAdapter: Send + Sync {
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String>;
@@ -73,6 +82,15 @@ pub trait SettlementAdapter: Send + Sync {
     async fn escrow_balance(&self) -> Result<u64>;
     async fn escrow_halted(&self) -> Result<bool> {
         Ok(false)
+    }
+    async fn payer_escrow(&self, _: Address) -> Result<Option<PayerEscrow>> {
+        Ok(None)
+    }
+    async fn forced_withdraw_requested(&self, payer: Address) -> Result<bool> {
+        Ok(self
+            .payer_escrow(payer)
+            .await?
+            .is_some_and(|funding| funding.forced_at != 0))
     }
     fn network_info(&self) -> &NetworkInfo;
     fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
@@ -263,6 +281,47 @@ impl EvmMerkleSettlement {
             .await
     }
 
+    pub async fn deposit_for(&self, payer: Address, tinybars: u64) -> Result<String> {
+        self.send(
+            calldata("depositFor(address)", &[address_word(payer)]),
+            self.info.rpc_value(tinybars),
+        )
+        .await
+    }
+
+    pub fn sender(&self) -> Address {
+        self.sender
+    }
+
+    pub async fn request_soft_withdraw(&self, amount: u64) -> Result<String> {
+        self.send(calldata("requestSoftWithdraw(uint256)", &[word(amount)]), 0)
+            .await
+    }
+
+    pub async fn claim_withdrawal(&self) -> Result<String> {
+        self.send(calldata("claimWithdrawal()", &[]), 0).await
+    }
+
+    pub async fn request_forced_withdraw(&self) -> Result<String> {
+        self.send(calldata("requestForcedWithdraw()", &[]), 0).await
+    }
+
+    pub(crate) async fn forced_exit_timing(&self) -> Result<(u64, u64)> {
+        let (block, delay) = tokio::try_join!(
+            self.rpc("eth_getBlockByNumber", json!(["latest", false])),
+            self.call(calldata("forcedWithdrawDelay()", &[])),
+        )?;
+        let timestamp = u64::try_from(quantity(&block["timestamp"])?)
+            .map_err(|_| Error::Invalid("invalid block timestamp"))?;
+        let delay = u64::try_from(quantity(&delay)?)
+            .map_err(|_| Error::Invalid("invalid forced withdrawal delay"))?;
+        Ok((timestamp, delay))
+    }
+
+    pub async fn execute_forced_withdraw(&self) -> Result<String> {
+        self.send(calldata("executeForcedWithdraw()", &[]), 0).await
+    }
+
     pub async fn account_balance(&self, account: Address) -> Result<u64> {
         self.info.tinybars(
             self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
@@ -327,6 +386,28 @@ impl EvmMerkleSettlement {
             json!([{"to":display_hex(&self.info.escrow),"data": display_hex(&data)}, "latest"]),
         )
         .await
+    }
+
+    async fn forced_exit_shortfall(&self, debits: &[(Address, u64)]) -> Result<u128> {
+        let mut shortfall = 0u128;
+        for &(payer, debit) in debits {
+            let args = [address_word(payer)];
+            let balance = quantity(&self.call(calldata("payerEscrow(address)", &args)).await?)?;
+            if let Some(missing) = u128::from(debit).checked_sub(balance).filter(|&n| n > 0) {
+                let result = self
+                    .rpc_with_legacy_fallback(
+                        "eth_call",
+                        json!([{"to":display_hex(&self.info.escrow),"data":display_hex(&calldata("forcedExitCompleted(address)", &args))}, "latest"]),
+                        true,
+                    )
+                    .await?;
+                if result == "0x" || hash(&result)? != word(1) {
+                    return Err(Error::Settlement("close debit exceeds payer escrow".into()));
+                }
+                shortfall += missing;
+            }
+        }
+        Ok(shortfall)
     }
 
     async fn send(&self, data: Vec<u8>, value: u128) -> Result<String> {
@@ -416,21 +497,48 @@ impl EvmMerkleSettlement {
 
 #[async_trait]
 impl SettlementAdapter for EvmMerkleSettlement {
+    async fn forced_withdraw_requested(&self, payer: Address) -> Result<bool> {
+        let data = self
+            .call(calldata(
+                "forcedWithdrawRequestedAt(address)",
+                &[address_word(payer)],
+            ))
+            .await?;
+        Ok(quantity(&data)? != 0)
+    }
+
     async fn publish_close(&self, manifest: &Manifest, verifier_proof: &[u8]) -> Result<String> {
+        let (debits_addresses, debits_values) = delta_arrays(&manifest.payer_debits);
+        let (withdraw_addresses, withdraw_values) = delta_arrays(&manifest.withdrawals);
+        let deltas = encode_dynamic_tuple(&[
+            debits_addresses,
+            debits_values,
+            withdraw_addresses,
+            withdraw_values,
+        ]);
         let mut data = calldata(
-            "closeEpoch(uint64,bytes32,bytes32,uint256,bytes)",
+            "closeEpoch(uint64,bytes32,bytes32,uint256,(address[],uint256[],address[],uint256[]),bytes)",
             &[
                 word(manifest.epoch),
                 manifest.claim_root,
                 manifest.matrix_root,
                 wide(manifest.total_payout),
-                word(160),
-                word(verifier_proof.len() as u64),
+                word(192),
+                word(192 + deltas.len() as u64),
             ],
         );
+        data.extend(deltas);
+        data.extend(word(verifier_proof.len() as u64));
         data.extend(verifier_proof);
         data.resize(data.len() + (32 - verifier_proof.len() % 32) % 32, 0);
-        self.send(data, 0).await
+        let value = self
+            .forced_exit_shortfall(&manifest.payer_debits)
+            .await?
+            .checked_mul(u128::from(self.info.rpc_value_multiplier))
+            .ok_or(Error::Invalid(
+                "forced-exit shortfall exceeds RPC value range",
+            ))?;
+        self.send(data, value).await
     }
 
     async fn claim_payout(&self, epoch: u64, p: &Payout) -> Result<String> {
@@ -547,9 +655,59 @@ impl SettlementAdapter for EvmMerkleSettlement {
         }
     }
 
+    async fn payer_escrow(&self, payer: Address) -> Result<Option<PayerEscrow>> {
+        let args = [address_word(payer)];
+        let (balance, soft, forced, claimable) = tokio::try_join!(
+            self.call(calldata("payerEscrow(address)", &args)),
+            self.call(calldata("softWithdrawals(address)", &args)),
+            self.call(calldata("forcedWithdrawRequestedAt(address)", &args)),
+            self.call(calldata("claimableWithdrawals(address)", &args)),
+        )?;
+        let soft = parse_hex::<96>(soft.as_str().unwrap_or_default())?;
+        let amount = |value| {
+            u64::try_from(quantity(value)?)
+                .map_err(|_| Error::Invalid("payer escrow quantity exceeds u64"))
+        };
+        Ok(Some(PayerEscrow {
+            balance: amount(&balance)?,
+            soft_amount: amount(&json!(display_hex(&soft[..32])))?,
+            forced_at: amount(&forced)?,
+            claimable: amount(&claimable)?,
+        }))
+    }
+
     fn network_info(&self) -> &NetworkInfo {
         &self.info
     }
+}
+
+fn delta_arrays(deltas: &[(Address, u64)]) -> (Vec<u8>, Vec<u8>) {
+    let count = word(deltas.len() as u64);
+    let mut addresses = count.to_vec();
+    let mut amounts = count.to_vec();
+    for &(payer, amount) in deltas {
+        addresses.extend(address_word(payer));
+        amounts.extend(word(amount));
+    }
+    (addresses, amounts)
+}
+
+fn encode_dynamic_tuple(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut offset = (32 * parts.len()) as u64;
+    let mut encoded = Vec::new();
+    for part in parts {
+        encoded.extend(word(offset));
+        offset += part.len() as u64;
+    }
+    for part in parts {
+        encoded.extend(part);
+    }
+    encoded
+}
+
+pub(crate) fn delta_hash(deltas: &[(Address, u64)]) -> Hash {
+    let (addresses, amounts) = delta_arrays(deltas);
+    keccak(&encode_dynamic_tuple(&[addresses, amounts]))
 }
 
 fn transaction_hash(event: &Value) -> Result<String> {

@@ -200,6 +200,8 @@ mod tests {
             total_payout: u64::MAX as u128 + 1,
             active_pairs: 5,
             payouts: vec![],
+            payer_debits: vec![],
+            withdrawals: vec![],
         };
         let message = close_message(&manifest, &NetworkInfo::new(296, [3; 20]));
         assert_eq!(
