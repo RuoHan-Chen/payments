@@ -489,7 +489,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
     const GZIP_BODY: &str =
         "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mapping = format!("city-desk=http://{}", upstream.local_addr().unwrap());
+    let mapping = format!("city-desk=http://{}/api/v1", upstream.local_addr().unwrap());
     let upstream_task = tokio::spawn(async move {
         let handler = |OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
             assert!(!headers.contains_key(x402::SIGNATURE));
@@ -499,7 +499,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
             let mut response_headers = HeaderMap::new();
             response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
             response_headers.insert(header::SET_COOKIE, HeaderValue::from_static("unexpected=1"));
-            let body = if uri == "/news/today?edition=one" {
+            let body = if uri == "/api/v1/news/today?edition=one" {
                 response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
                 hex::decode(GZIP_BODY).unwrap()
             } else {

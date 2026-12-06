@@ -27,7 +27,6 @@ impl Upstreams {
             if !registry.publishers.contains_key(publisher)
                 || !matches!(url.scheme(), "http" | "https")
                 || url.host().is_none()
-                || url.path() != "/"
                 || url.query().is_some()
                 || url.fragment().is_some()
                 || !url.username().is_empty()
@@ -57,10 +56,10 @@ impl Upstreams {
     }
 
     pub(crate) async fn get(&self, publisher: &str, path: &str, query: Option<&str>) -> Response {
-        let mut url = self.origins[publisher].clone();
-        url.set_path(path);
-        url.set_query(query);
-        match self.fetch(url).await {
+        match self
+            .fetch(upstream_url(&self.origins[publisher], path, query))
+            .await
+        {
             Ok(response) => response,
             Err(()) => (
                 StatusCode::BAD_GATEWAY,
@@ -120,6 +119,38 @@ impl Upstreams {
         );
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
         Ok(response)
+    }
+}
+
+fn upstream_url(origin: &Url, path: &str, query: Option<&str>) -> Url {
+    let mut url = origin.clone();
+    url.set_path(&format!(
+        "{}/{}",
+        origin.path().trim_end_matches('/'),
+        path.trim_start_matches('/')
+    ));
+    url.set_query(query);
+    url
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_url_preserves_base_path_and_query() {
+        for base in ["/api/v1", "/api/v1/"] {
+            let origin = Url::parse(&format!("https://example.com{base}")).unwrap();
+            for (query, suffix) in [
+                (None, ""),
+                (Some("edition=one%20two"), "?edition=one%20two"),
+            ] {
+                assert_eq!(
+                    upstream_url(&origin, "/article%20one", query).as_str(),
+                    format!("https://example.com/api/v1/article%20one{suffix}")
+                );
+            }
+        }
     }
 }
 

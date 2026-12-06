@@ -204,9 +204,8 @@ contract BajillionTokenEscrow {
         emit EpochClosed(epoch, claimRoot, matrixRoot, totalPayout);
     }
 
-    function _checkPayer(address[] calldata payers, uint256 i) private view {
+    function _checkPayer(address[] calldata payers, uint256 i) private pure {
         if (payers[i] == address(0)) revert InvalidPayer();
-        if (_forcedExitReady(payers[i])) revert ForcedExitReady();
         for (uint256 j; j < i; ++j) {
             if (payers[j] == payers[i]) revert DuplicatePayer();
         }
@@ -232,6 +231,7 @@ contract BajillionTokenEscrow {
         for (uint256 i; i < payers.length; ++i) {
             _checkPayer(payers, i);
             address payer = payers[i];
+            if (_forcedExitReady(payer)) revert ForcedExitReady();
             uint256 amount = amounts[i];
             SoftWithdraw storage request = softWithdrawals[payer];
             if (amount == 0 || amount > request.amount || amount > payerEscrow[payer]) revert InvalidWithdrawal();

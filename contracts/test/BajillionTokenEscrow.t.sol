@@ -164,6 +164,33 @@ contract BajillionTokenEscrowTest {
         require(usdc.balanceOf(address(this)) == 1_000_000 && escrow.totalPayerEscrow() == 0);
     }
 
+    function testCloseAfterForcedDelayDebitsSpendBeforeExit() public {
+        escrow.deposit(300_000);
+        escrow.requestForcedWithdraw();
+        vm.warp(block.timestamp + 60);
+
+        bytes32 root = leaf(PUB1);
+        BajillionTokenEscrow.CloseDeltas memory deltas;
+        deltas.payers = new address[](1);
+        deltas.payers[0] = address(this);
+        deltas.debits = new uint256[](1);
+        deltas.debits[0] = 100_000;
+        deltas.withdrawPayers = new address[](0);
+        deltas.withdrawAmounts = new uint256[](0);
+        bytes32 digest = keccak256(abi.encode(
+            block.chainid, address(escrow), uint64(1), root, MATRIX, uint256(100_000),
+            keccak256(abi.encode(deltas.payers, deltas.debits)),
+            keccak256(abi.encode(deltas.withdrawPayers, deltas.withdrawAmounts))
+        ));
+        escrow.closeEpoch(1, root, MATRIX, 100_000, deltas, signatures(digest, 2));
+        require(escrow.payerEscrow(address(this)) == 200_000);
+
+        uint256 before = usdc.balanceOf(address(this));
+        escrow.executeForcedWithdraw();
+        require(usdc.balanceOf(address(this)) == before + 200_000 && escrow.totalPayerEscrow() == 0);
+        require(usdc.balanceOf(address(escrow)) == 100_000 && escrow.epochRemaining(1) == 100_000);
+    }
+
     function leaf(address publisher) private view returns (bytes32) {
         return keccak256(bytes.concat(keccak256(abi.encode(block.chainid, address(escrow), uint64(1), publisher, uint256(100_000)))));
     }
