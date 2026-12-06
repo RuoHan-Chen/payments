@@ -1905,9 +1905,27 @@ impl EscrowReader {
         }
         .await;
         let mut claims = Vec::new();
-        for &(epoch, publisher) in &self.pending_claims {
-            if let Ok(Some(hash)) = self.settlement.query_claim(epoch, publisher).await {
-                claims.push((epoch, publisher, hash));
+        let mut pending = self.pending_claims.iter().copied();
+        let mut requests = tokio::task::JoinSet::new();
+        loop {
+            while requests.len() < 8 {
+                let Some((epoch, publisher)) = pending.next() else {
+                    break;
+                };
+                let settlement = self.settlement.clone();
+                requests.spawn(async move {
+                    settlement
+                        .query_claim(epoch, publisher)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|hash| (epoch, publisher, hash))
+                });
+            }
+            match requests.join_next().await {
+                Some(Ok(Some(claim))) => claims.push(claim),
+                Some(_) => {}
+                None => break,
             }
         }
         EscrowSnapshot {
