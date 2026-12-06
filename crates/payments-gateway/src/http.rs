@@ -216,7 +216,6 @@ impl App {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/api/simulate", post(simulate))
-        .route("/api/crawl", post(interactive_crawl))
         .route("/api/epochs/close", post(close_epoch))
         .route("/api/challenge/simulate", post(simulate_challenge))
         .route("/api/challenge/attest", post(attest_challenge))
@@ -228,7 +227,9 @@ pub fn router(app: App) -> Router {
             require_control_header,
         ))
         .route("/", get(index))
+        .route("/dashboard", get(dashboard))
         .route("/docs", get(docs))
+        .route("/api/crawl", post(interactive_crawl))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
         .route("/healthz", get(healthz))
@@ -326,6 +327,10 @@ impl IntoResponse for Error {
 }
 
 async fn index() -> Html<&'static str> {
+    Html(include_str!("../static/landing.html"))
+}
+
+async fn dashboard() -> Html<&'static str> {
     Html(include_str!("../static/index.html"))
 }
 
@@ -494,15 +499,19 @@ fn valid_slug(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn article(name: &str, publisher: &str, page: &str) -> String {
-    let (title, copy) = match publisher {
+fn sample_article(publisher: &str) -> (&'static str, &'static str) {
+    match publisher {
         "city-desk" => ("A new timetable for the river line", "The city is testing more frequent weekday trains on the river line. Published data compares 15-minute headways with last year's 22-minute median."),
         "field-notes" => ("Survey tracks the spring bird migration", "Volunteers logged 1,284 sightings across eight wetland sites in April. Counts are provisional pending independent review of audio identifications."),
         "market-wire" => ("Regional growers revise harvest forecast", "Growers estimate a 6% increase in wholesale apple supply after a mild winter. The outlook excludes two counties awaiting June crop reports."),
         "science-review" => ("A longer record of coastal temperatures", "Researchers combine archival ship logs with modern sensors to reconstruct seasonal trends. Their public dataset separates measurements from interpolated values."),
         "tech-brief" => ("Library releases its digital archive index", "The public index catalogs 30,000 documents by publication date and neighborhood. Original scans remain available through the city's open records collection."),
         _ => ("Publisher report", "This sample article is served only after the crawler's authorization is recorded."),
-    };
+    }
+}
+
+fn article(name: &str, publisher: &str, page: &str) -> String {
+    let (title, copy) = sample_article(publisher);
     let name = name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -869,13 +878,36 @@ async fn paid_fetch(
     {
         return Err(Error::Conflict("crawl receipt verification failed"));
     }
-    response
+    let plain_text = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(';').next() == Some("text/plain"));
+    let bytes = response
         .bytes()
         .await
         .map_err(|_| Error::Conflict("could not read paid page"))?;
+    let proxy = app
+        .upstreams
+        .as_ref()
+        .is_some_and(|u| u.contains(publisher));
+    let article_preview = if !proxy {
+        let (title, copy) = sample_article(publisher);
+        Some(format!("{title}\n{copy}"))
+    } else if plain_text {
+        Some(String::from_utf8_lossy(&bytes).chars().take(400).collect())
+    } else {
+        None
+    };
+    let approval_ms = app
+        .coordinator
+        .lock()
+        .await
+        .crawl_approval_ms(&result.commitment_id);
     Ok(
         json!({"agentId":agent,"publisherId":publisher,"path":format!("/crawl/{publisher}/{page}"),
         "paymentRequired":quote,"paymentSignature":auth,"paymentResponse":result,"receiptVerified":true,
+        "approvalMs":approval_ms,"articlePreview":article_preview,
         "receipt":{"epoch":receipt.state.epoch,"cumulativeAmount":receipt.amount.to_string(),
             "payer":x402::base64(receipt.state.account.encode()),"receiver":x402::base64(receipt.receiver.encode()),
             "paymentsRoot":display_hex(receipt.state.payments.as_ref()),"position":receipt.position}}),

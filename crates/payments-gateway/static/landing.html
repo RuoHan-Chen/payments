@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Paygent clears x402 micropayments for web crawling and settles them on Hedera in batches.">
+<title>Paygent — Pay per crawl. Settle in batches.</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--band:#f4f5f2;--ink:#152a23;--muted:#52645d;--line:#d8dfd8;--sage:#1f6f5b;--tint:#e0eee5;--on-sage:#fff}
+@media(prefers-color-scheme:dark){:root{--paper:#121b17;--band:#1b2720;--ink:#edf4ec;--muted:#a5b8ac;--line:#35483d;--sage:#91d1b3;--tint:#273e32;--on-sage:#12271f}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+a{color:var(--sage);text-underline-offset:4px}
+a:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--sage);outline-offset:4px}
+.wrap{width:min(1160px,calc(100% - 56px));margin-inline:auto}
+.bar{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--line)}
+.bar .wrap,.nav,.wordmark,.actions{display:flex;align-items:center;gap:22px}
+.bar .wrap{min-height:72px;justify-content:space-between}
+.wordmark{gap:9px;color:var(--ink);text-decoration:none;font:600 19px Georgia,serif;letter-spacing:.16em;white-space:nowrap}
+.wordmark svg{width:24px;height:24px;color:var(--sage)}
+.nav{gap:24px}.nav a{color:var(--muted);font-size:14px;text-decoration:none}.nav a:hover,.nav a:focus-visible{color:var(--sage);text-decoration:underline}
+.pill{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--sage);border-radius:999px;padding:11px 19px;background:var(--sage);color:var(--on-sage);font:600 14px/1.35 system-ui,sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer}
+.pill:hover{filter:brightness(.93)}.pill:disabled{opacity:.55;cursor:wait}.pill.outline{background:transparent;color:var(--sage)}
+.hero{display:grid;grid-template-columns:1fr 1.03fr;gap:30px;align-items:center;min-height:530px;padding-block:55px 63px}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3,.metric strong{font-family:Georgia,"Times New Roman",serif;font-weight:400}
+h1{font-size:clamp(55px,6.3vw,92px);line-height:.99;letter-spacing:-.066em}
+h1 em{font-weight:400;color:var(--sage)}
+h2{font-size:clamp(35px,4vw,56px);line-height:1.02;letter-spacing:-.045em}
+h3{font-size:27px;line-height:1.15;letter-spacing:-.025em}
+.eyebrow{margin-bottom:16px;color:var(--sage);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.18em}
+.pitch{max-width:445px;margin:24px 0;color:var(--muted);font-size:17px}
+.actions{gap:10px;flex-wrap:wrap}
+.diagram{width:100%;height:auto;display:block}.diagram text{font-family:system-ui,sans-serif;fill:var(--ink);stroke:none}
+.diagram .ink{stroke:var(--ink);stroke-width:1;fill:var(--paper)}
+.diagram .tint{fill:var(--tint);stroke:var(--sage);stroke-width:1}
+.diagram .sage{stroke:var(--sage);fill:none;stroke-width:1}
+.diagram .rail{fill:none;stroke:var(--line);stroke-width:1}
+.diagram .label{font-size:10px;font-weight:640;letter-spacing:.04em}
+.diagram .sub{font-size:9px;fill:var(--muted)}
+.diagram [data-stage]{transition:fill .24s,stroke .24s}
+.diagram [data-stage].active{fill:var(--tint);stroke:var(--sage);stroke-width:1.6}
+.diagram .packet{fill:var(--sage);stroke:var(--paper);stroke-width:2;opacity:0;transition:transform .44s ease,opacity .18s}
+.diagram .packet.active{opacity:1}
+.diagram-controls{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;padding-inline:18px}
+.diagram-controls button{font-size:12px;padding:6px 12px}
+.diagram-controls p{color:var(--muted);font-size:13px;min-height:3.1em;align-content:center}
+.band{background:var(--band);border-block:1px solid var(--line)}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-block:34px}
+.metric{border-top:1px solid var(--line);padding:20px 24px 4px 0;min-width:0}
+.metric+.metric{border-left:1px solid var(--line);padding-left:24px}
+.metric strong{display:block;font-size:clamp(30px,4vw,51px);line-height:1.1;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+.metric p{color:var(--muted);font-size:13px;max-width:220px;margin-top:8px}
+.section{padding-block:72px;border-bottom:1px solid var(--line)}
+.section p:not(.eyebrow){color:var(--muted)}
+section[id],div[id]{scroll-margin-top:86px}
+.trial{display:grid;grid-template-columns:1fr 1.05fr;gap:44px;align-items:start}
+.trial .intro{max-width:360px;margin-top:18px}
+.trial-card{border:1px solid var(--line);padding:24px;border-radius:12px;background:var(--band)}
+.trial-card label{display:block;margin-bottom:6px;font-size:13px;font-weight:650}
+.trial-card select{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
+.trial-card [role=status]{margin-top:12px;font-size:14px}
+.result{border-top:1px solid var(--line);margin-top:16px;padding-top:12px;font-size:14px}
+.result>*{margin:5px 0}.result code{overflow-wrap:anywhere;color:var(--ink)}
+#article-preview{white-space:pre-line}.flow{font-size:12px;font-weight:650;color:var(--sage)!important}
+.pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:34px}
+.pillar{border-top:1px solid var(--line);padding-top:16px}
+.pillar span{display:block;color:var(--sage);font-size:13px;margin-bottom:12px}.pillar p{margin-top:10px}
+.proof{display:flex;justify-content:space-between;flex-wrap:wrap;gap:16px;padding-block:26px;font-size:14px}
+.proof span{overflow-wrap:anywhere}
+footer{padding-block:26px;color:var(--muted);font-size:13px}
+@media(max-width:900px){.bar .nav a[href^="#"]{display:none}.hero{gap:16px}.metric+.metric{padding-left:14px}.metric{padding-right:14px}.section{padding-block:52px}}
+@media(max-width:680px){.wrap{width:calc(100% - 36px)}.bar .wrap{min-height:60px;gap:12px}.nav{display:none}.hero,.trial,.pillars{grid-template-columns:1fr}.hero{padding-block:42px 20px;gap:15px}.diagram{max-width:490px;margin-inline:auto}.metrics{grid-template-columns:1fr 1fr;padding-block:18px}.metric:nth-child(3){padding-left:0;border-left:0}.metric{padding-block:12px}.trial{gap:22px}.pillars{gap:20px}.section{padding-block:39px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.diagram [data-stage],.diagram .packet{transition:none}}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Paygent home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 7 12 2l10 5zM4 10h16M5 21h14M7 10v9m5-9v9m5-9v9"/></svg>PAYGENT
+    </a>
+    <nav class="nav" aria-label="Primary"><a href="#architecture">Architecture</a><a href="#performance">Performance</a><a href="/dashboard">Live Console</a><a href="/docs">Docs</a></nav>
+    <a class="pill" href="/dashboard">Open Console</a>
+  </div>
+</header>
+<main>
+  <section class="wrap hero" aria-labelledby="hero-heading">
+    <div>
+      <p class="eyebrow">Payment infrastructure for the agentic web</p>
+      <h1 id="hero-heading">Pay per crawl.<br>Settle in <em>batches.</em></h1>
+      <p class="pitch">Paygent gives AI agents millisecond receipts for paid web requests using x402 v2 and Bajillion cryptographic clearing. Built for a web of thousands of publishers and millions of agents, it batches each epoch into one Hedera close transaction.</p>
+      <div class="actions"><a class="pill" href="/dashboard">Open Console</a><a class="pill outline" href="#try">Try a paid crawl</a></div>
+    </div>
+    <figure>
+      <svg class="diagram" viewBox="0 0 580 390" role="img" aria-labelledby="diagram-title diagram-desc">
+        <title id="diagram-title">Paygent clearing architecture</title>
+        <desc id="diagram-desc">An x402 request and signed retry enter four sharded lanes and their write-ahead logs. A two-of-three validator quorum approves the Hedera EVM close and publishers claim using Merkle proofs.</desc>
+        <path class="ink" d="M40 117 290 38l250 79Z"/>
+        <path class="rail" d="M62 112 290 49l228 63M25 338h530M38 351h504M52 364h476"/>
+        <rect class="ink" x="40" y="117" width="500" height="31"/>
+        <text x="290" y="136" class="label" text-anchor="middle" style="letter-spacing:.24em">PAYGENT CLEARING PIPELINE</text>
+        <path class="ink" d="M52 148h476v13H52zM36 314h508v24H36z"/>
+        <path class="ink" data-stage="0" d="M62 161h76v153H62z"/>
+        <path class="ink" data-stage="1" d="M157 161h76v153h-76z"/>
+        <path class="tint" data-stage="2" d="M252 161h76v153h-76z"/>
+        <path class="ink" data-stage="3" d="M347 161h76v153h-76z"/>
+        <path class="ink" data-stage="4" d="M442 161h76v153h-76z"/>
+        <path class="rail" d="M66 174h68m27 0h68m122 0h68m27 0h68M66 301h68m27 0h68m122 0h68m27 0h68"/>
+        <path class="sage" d="M256 174h68m-68 127h68M100 238h380"/>
+        <g text-anchor="middle">
+          <text x="100" y="195" class="sub">01</text><text x="195" y="195" class="sub">02</text><text x="290" y="195" class="sub">03</text><text x="385" y="195" class="sub">04</text><text x="480" y="195" class="sub">05</text>
+          <text x="100" y="263" class="label">x402</text><text x="100" y="278" class="sub">402 / retry</text>
+          <text x="195" y="263" class="label">4 lanes</text><text x="195" y="278" class="sub">Sharded + WAL</text>
+          <text x="290" y="263" class="label">2-of-3 quorum</text><text x="290" y="278" class="sub">ECDSA validators</text>
+          <text x="385" y="263" class="label">Hedera EVM</text><text x="385" y="278" class="sub">Epoch close</text>
+          <text x="480" y="263" class="label">Publisher</text><text x="480" y="278" class="sub">Merkle claim</text>
+        </g>
+        <path class="sage" d="M86 212h28v19H86zm4 5h20m-20 5h12m78-9h30m-30 5h30m-30 5h30m-30 5h30m99-17v16m-9-11 9-5 9 5m-22 12 4-3 5 5m8-1 5-5 4 3m69-13h24v18h-24zm5 5h14m69 11 12-18 12 18m-24 0h24"/>
+        <circle class="packet" id="payment-packet" cx="100" cy="238" r="5"/>
+      </svg>
+      <figcaption class="diagram-controls">
+        <button class="pill outline" type="button" id="play-flow" aria-controls="flow-caption">Play flow</button>
+        <p id="flow-caption">Illustrative flow: from x402 authorization to publisher payout.</p>
+      </figcaption>
+    </figure>
+  </section>
+  <div class="band" id="performance">
+    <section class="wrap metrics" aria-label="Performance and settlement metrics">
+      <div class="metric"><strong>72,976/s</strong><p>Peak in-memory approvals, four lanes on a shared eight-logical-CPU Linux VM. <a href="https://github.com/RuoHan-Chen/payments/blob/performance/docs/operator-report.md">Offline engine study</a>, not live HTTP throughput.</p></div>
+      <div class="metric"><strong id="latency">&lt;10 ms</strong><p>Median approval latency, including durable receipt admission. <span id="latency-note">Target only; waiting for live samples.</span></p></div>
+      <div class="metric"><strong id="compression">—</strong><p id="compression-note">Realized crawls per Hedera close. Waiting for an epoch to settle.</p></div>
+      <div class="metric"><strong>2-of-3</strong><p>ECDSA validator quorum in committee mode. Public DA bundles support independent verification and omission challenges.</p></div>
+    </section>
+  </div>
+  <section class="wrap section trial" id="try" aria-labelledby="try-heading">
+    <div><p class="eyebrow">Try it yourself</p><h2 id="try-heading">One crawl.<br>One verified receipt.</h2><p class="intro">Use a funded Paygent crawler to unlock a page. Approval is off-chain; the publisher is paid when the batch settles and its payout is claimed.</p></div>
+    <form class="trial-card" id="crawl">
+      <label for="publisher">Publisher</label>
+      <div class="actions"><select id="publisher" required disabled><option value="">Loading publishers…</option></select><button class="pill" id="run" disabled>Run paid crawl</button></div>
+      <p id="crawl-status" role="status">No wallet or control token required.</p>
+      <div class="result" id="result" hidden>
+        <p class="flow">402 Payment Required → Signed retry → Receipt verified</p>
+        <p id="article-preview"></p>
+        <p>Receipt <code id="receipt"></code></p>
+        <p id="approval"></p>
+        <a id="trace" href="/dashboard#receipts">Trace receipt in Console →</a>
+      </div>
+    </form>
+  </section>
+  <section class="wrap section" id="architecture" aria-labelledby="architecture-heading">
+    <p class="eyebrow">How the pieces fit</p><h2 id="architecture-heading">Fast approvals. Verifiable settlement.</h2>
+    <div class="pillars">
+      <article class="pillar"><span>01 / CRAWL</span><h3>For AI crawlers</h3><p>Request a page, sign the x402 terms, and keep the Commonware receipt. There is no per-request on-chain gas charge.</p></article>
+      <article class="pillar"><span>02 / CLEAR</span><h3>Engine and clearing</h3><p>Sender-owned lanes write payments to a durable log before approval. Committee mode requires two of three signatures to finalize an epoch root, assuming an honest majority.</p></article>
+      <article class="pillar"><span>03 / CLAIM</span><h3>For publishers</h3><p>Put an x402 reverse proxy in front of an authorized origin with <code>BAJILLION_UPSTREAMS</code>. Track accrued, unclaimed, and paid balances, then claim on Hedera without operator permission using a Merkle proof.</p></article>
+    </div>
+  </section>
+  <div class="band"><div class="wrap proof"><strong>On-chain evidence</strong><span id="escrow-proof">Hedera Testnet escrow not available.</span><span id="epoch-proof">No close transaction available.</span></div></div>
+</main>
+<footer class="wrap">Paygent · Powered by Bajillion cryptographic clearing. <a href="/docs">Developer docs</a></footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let agentId;
+const flow=$('flow-caption'), packet=$('payment-packet'), play=$('play-flow');
+const columns=[...document.querySelectorAll('[data-stage]')];
+const stages=[
+  'The crawler signs the x402 terms and retries the request.',
+  'A sender-owned lane logs the approval and issues a receipt.',
+  'Two of three validators approve the epoch root.',
+  'One Hedera close commits the batch’s Merkle root.',
+  'The publisher claims its payout with a Merkle proof.',
+];
+const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+let nextStage;
+function showStage(stage,caption){
+  columns.forEach((column,index)=>column.classList.toggle('active',index===stage));
+  packet.style.transform='translateX('+95*stage+'px)';
+  packet.classList.toggle('active',stage>=0);
+  flow.textContent=caption;
+}
+play.onclick=()=>{
+  clearTimeout(nextStage);
+  if(reducedMotion.matches){
+    showStage(-1,'Illustrative flow: x402 retry → durable lane → quorum → Hedera close → Merkle claim.');
+    return;
+  }
+  function step(stage){
+    showStage(stage,'Example '+(stage+1)+'/5 · '+stages[stage]);
+    if(stage<stages.length-1)nextStage=setTimeout(()=>step(stage+1),1100);
+  }
+  showStage(-1,'Illustrative flow');
+  nextStage=setTimeout(()=>step(0),250);
+};
+reducedMotion.addEventListener('change',()=>{clearTimeout(nextStage);if(!play.disabled)showStage(-1,'Illustrative flow: from x402 authorization to publisher payout.')});
+function hashscan(id,value,path,pattern,label){
+  if(!pattern.test(value||''))return;
+  const a=document.createElement('a');
+  a.href='https://hashscan.io/testnet/'+path+'/'+value;
+  a.textContent=label;
+  $(id).replaceChildren(a);
+}
+async function json(url,options){
+  const r=await fetch(url,options), data=await r.json();
+  if(!r.ok)throw new Error(data.error||'Request failed ('+r.status+')');
+  return data;
+}
+async function load(){
+  const s=await json('/api/state',{cache:'no-store'});
+  const p50=s.approval_latency.p50_ms, ratio=s.settlement_metrics.compression_ratio, hedera=s.chain_id===296&&s.settlement_mode==='evm';
+  $('latency').textContent=Number.isFinite(p50)?p50.toFixed(2)+' ms':'<10 ms';
+  $('latency-note').textContent=Number.isFinite(p50)?'Live measurement.':'Target only; no live samples yet.';
+  $('compression').textContent=Number.isFinite(ratio)?Number(ratio.toFixed(1))+':1':'—';
+  $('compression-note').textContent=Number.isFinite(ratio)?(hedera?'Settled crawls per Hedera Testnet close.':'Settled crawls per '+(s.settlement_mode==='mock'?'simulated close.':'local EVM close.')):'No settled batch yet.';
+  if(hedera){
+    hashscan('escrow-proof',s.escrow_address,'contract',/^0x[\da-f]{40}$/i,'Hedera Testnet escrow');
+    const epoch=s.history.at(-1);
+    if(epoch)hashscan('epoch-proof',epoch.txHash,'transaction',/^0x[\da-f]{64}$/i,'Epoch '+epoch.epoch+' close on HashScan');
+  }
+  if($('publisher').disabled){
+    const publishers=s.publishers.map(p=>new Option(p.name+(p.deliveryMode==='mock'?' · Sample content':''),p.id));
+    agentId=s.agents.find(a=>Number(a.remainingTinybars)>0)?.id;
+    $('publisher').replaceChildren(...publishers);
+    $('publisher').disabled=!publishers.length;
+    $('run').disabled=!agentId||!publishers.length;
+    if($('run').disabled)$('crawl-status').textContent='No funded crawler or publisher is available.';
+  }
+}
+$('crawl').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(!agentId||$('run').disabled)return;
+  $('run').disabled=true;$('result').hidden=true;$('crawl-status').textContent='Requesting and paying for the page…';
+  clearTimeout(nextStage);
+  play.disabled=true;
+  showStage(0,'Your crawl · Requesting x402 terms and signing the retry.');
+  const started=performance.now();
+  try{
+    const r=await json('/api/crawl',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({agentId,publisherId:$('publisher').value,page:'today'})});
+    const id=r.paymentResponse.commitmentId;
+    $('receipt').textContent=id;
+    $('article-preview').textContent=r.articlePreview||'Page unlocked; no text preview is available for this origin.';
+    $('approval').textContent=Number.isFinite(r.approvalMs)?'Approved in '+r.approvalMs.toFixed(2)+' ms.':'Approval timing is unavailable.';
+    $('trace').href='/dashboard?receipt='+encodeURIComponent(id)+'#receipts';
+    $('crawl-status').textContent='Paid crawl approved.';
+    $('result').hidden=false;
+    if(!reducedMotion.matches){
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,320-(performance.now()-started))));
+    }
+    showStage(1,'Your crawl · Receipt verified. This action does not close the epoch.');
+    await load().catch(()=>{});
+  }catch(error){
+    $('crawl-status').textContent=error.message;
+    showStage(-1,'Your crawl · The gateway did not return a verified receipt.');
+  }finally{
+    play.disabled=false;
+    $('run').disabled=false;
+  }
+});
+load().catch(()=>{$('crawl-status').textContent='Live gateway data is temporarily unavailable.'});
+</script>
+</body>
+</html>

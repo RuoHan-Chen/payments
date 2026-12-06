@@ -36,9 +36,11 @@ test('idle Anvil enables forced exit and invalidates the render cache at the wal
 
 test('tab hashes select known views without accepting inherited names', () => {
   const tabForHash = runInNewContext(html.match(/^const tabs=\{[\s\S]*?^function tabForHash[^\n]+/m)[0] + '\ntabForHash');
-  assert.equal(tabForHash('#publishers'), 'publishers');
-  for (const hash of ['', '#missing', '#constructor', '#__proto__']) {
-    assert.equal(tabForHash(hash), 'overview');
+  const tabs = [...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(tabs, ['console', 'receipts', 'publishers', 'settlement']);
+  for (const tab of tabs) assert.equal(tabForHash('#' + tab), tab);
+  for (const hash of ['', '#missing', '#constructor', '#__proto__', '#analytics']) {
+    assert.equal(tabForHash(hash), 'console');
   }
 });
 
