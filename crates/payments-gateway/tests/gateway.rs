@@ -1274,6 +1274,69 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
 }
 
 #[tokio::test]
+async fn auto_settle_closes_and_claims_paid_epochs_and_skips_empty_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let mut c = coordinator(&root.path().join("journal.jsonl"), mock);
+    c.recover().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_auto_close(Duration::from_secs(60));
+    let server = tokio::spawn({
+        let app = app.clone();
+        async move { axum::serve(listener, router(app)).await.unwrap() }
+    });
+    let client = Client::new();
+    let state = || async {
+        client
+            .get(format!("{origin}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+
+    app.settle_due().await.unwrap();
+    let idle = state().await;
+    assert_eq!(idle["auto_close_secs"], 60);
+    assert_eq!(idle["epoch"], 1);
+    assert_eq!(idle["history"].as_array().unwrap().len(), 0);
+
+    client
+        .post(format!("{origin}/api/crawl"))
+        .header("X-Bajillion-Control", "1")
+        .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"auto"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    app.settle_due().await.unwrap();
+    app.settle_due().await.unwrap();
+    let settled = state().await;
+    let history = settled["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0]["payouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|payout| payout["status"] == "PAID"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn compression_ratio_counts_only_committed_crawls() {
     let root = tempfile::tempdir().unwrap();
     let mock = Arc::new(MockSettlementAdapter::new(

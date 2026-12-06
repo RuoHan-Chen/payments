@@ -124,6 +124,7 @@ node --test scripts/*.test.mjs
 | `BAJILLION_VALIDATOR_KEY_1..3`, `BAJILLION_VALIDATOR_ADDRESSES` | Three ECDSA validator keys and their matching committee addresses. |
 | `BAJILLION_VALIDATOR_CONTEXT_JSON` | Pinned public clearing context from `/api/da/context`. |
 | `BAJILLION_CONTROL_TOKEN` | Secret token gating operator-only actions (`close`, `claim`, bulk crawls, withdrawals). Public crawls and reads remain open. |
+| `BAJILLION_AUTO_CLOSE_SECS` | Optional. When set (minimum 10), closes the open batch on this interval if it holds payments, then pays outstanding publisher claims. Unset keeps closes and claims manual. |
 | Optional | `BAJILLION_RPC_URL` (default `https://testnet.hashio.io/api`), `BAJILLION_ENGINE_LANES` (default `4`), `BAJILLION_UPSTREAMS` (reverse-proxy origins), `BAJILLION_ASSET` + `BAJILLION_TOKEN_ADDRESS` (token escrow), `BAJILLION_PAYER_KEYS` (demo withdrawals), `BAJILLION_TRUST_CRAWL_PROXY=1`. |
 
 ---

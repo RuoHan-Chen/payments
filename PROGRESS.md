@@ -910,3 +910,13 @@ owner-authorized operator increment.
 - Commands: `node --test scripts/dashboard.test.mjs` (7 pass); `cargo test -p payments-gateway`. Rendered against live `/api/state` through a local proxy; two public crawls (10 tinybars each) were made on the live Testnet gateway to check the inline result.
 - Risk: close and claim buttons were checked only for the locked state, not exercised with a token.
 - Step 3 also states the automatic close interval when `/api/state` reports `auto_close_secs` (added by the timed auto-close increment); without that field the text is unchanged.
+||||||| parent of 395708d (feat(gateway): close and claim on a timer when BAJILLION_AUTO_CLOSE_SECS is set)
+
+## Timed auto-close and auto-claim (gateway)
+
+- Scope: `payments-gateway` only (`coordinator.rs`, `http.rs`, `main.rs`, `tests/gateway.rs`, README). No contract, engine, benchmark or UI change. Not deployed.
+- `BAJILLION_AUTO_CLOSE_SECS` (optional, minimum 10) starts a timer. On each tick the gateway takes the admission fence, closes the open epoch if it has payments (an empty epoch is skipped and keeps its number), then batch-claims every committed epoch that still has unpaid publisher payouts. Unset keeps closes and claims manual. A halted escrow is skipped. `/api/state` reports `auto_close_secs`.
+- Commands: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`. New test `auto_settle_closes_and_claims_paid_epochs_and_skips_empty_ones` uses the mock settlement adapter.
+- Not verified: the timer against Hedera Testnet. Only the mock adapter was exercised.
+- Risks: each non-empty interval costs the operator wallet one close and one claim transaction. A close or claim that keeps failing is retried every interval and is only logged. On first start it also claims any older committed epoch with unpaid payouts.
+- Recommended next: set `BAJILLION_AUTO_CLOSE_SECS=60` on Railway after merge and confirm one timed close and claim on HashScan.

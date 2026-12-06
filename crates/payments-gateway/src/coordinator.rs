@@ -1209,6 +1209,29 @@ impl Coordinator {
         Some((Arc::clone(&self.settlement), payer))
     }
 
+    /// Closes the open epoch if it has payments, then pays every outstanding claim.
+    pub(crate) async fn settle_due(&mut self) -> Result<()> {
+        if self.escrow_halted {
+            return Ok(());
+        }
+        self.close_epoch().await?;
+        let unclaimed: Vec<u64> = self
+            .history
+            .iter()
+            .filter(|(epoch, (manifest, _))| {
+                manifest
+                    .payouts
+                    .iter()
+                    .any(|p| !self.claims.contains_key(&(**epoch, p.publisher)))
+            })
+            .map(|(epoch, _)| *epoch)
+            .collect();
+        for epoch in unclaimed {
+            self.claim(epoch, None).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn close_for_forced_exit(&mut self, epoch: u64) -> Result<()> {
         if self.epoch == epoch && !self.escrow_halted {
             self.escrow_halted = self.settlement.escrow_halted().await?;
