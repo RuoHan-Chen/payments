@@ -25,8 +25,9 @@ use payments_gateway::{
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::{poll_fn, Future},
+    net::SocketAddr,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -739,6 +740,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
     let swarm: Value = client
         .post(format!("{origin}/api/simulate"))
         .header("X-Bajillion-Control", TEST_CONTROL)
+        .timeout(Duration::from_secs(2))
         .json(&json!({"requests":1}))
         .send()
         .await
@@ -1650,7 +1652,7 @@ async fn public_state_refresh_is_throttled_and_does_not_block_paid_admission() {
     let root = tempfile::tempdir().unwrap();
     let settlement = Arc::new(ControlledBalance::new());
     let c = coordinator(&root.path().join("journal.jsonl"), settlement.clone());
-    let (origin, app) = serve(c).await;
+    let (origin, app) = serve_limited_crawls(c, 20_000, false).await;
     let startup_reads = settlement.balance_reads.load(Ordering::Relaxed);
     *settlement.mode.lock().unwrap() = BalanceRead::Gated;
     let client = Client::builder()
@@ -1682,7 +1684,7 @@ async fn public_state_refresh_is_throttled_and_does_not_block_paid_admission() {
     }
     let paid: Value = client
         .post(format!("{origin}/api/crawl"))
-        .header("X-Bajillion-Control", "1")
+        .header("X-Bajillion-Control", CRAWL_LIMIT_TOKEN)
         .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
         .send()
         .await
@@ -2033,6 +2035,251 @@ async fn public_controls_require_token_and_crawls_advertise_https() {
         .await
         .unwrap();
     assert_eq!(close["status"], "ROOT_COMMITTED");
+    server.abort();
+}
+
+const CRAWL_LIMIT_TOKEN: &str = "fixture_control_for_public_crawl_limits";
+
+async fn serve_limited_crawls(
+    c: Coordinator,
+    cap: u64,
+    proxy: bool,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let mut c = c;
+    c.recover().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut app = App::new(
+        c,
+        origin.clone(),
+        BTreeMap::from([("agent".into(), agent())]),
+        NAMESPACE,
+    )
+    .unwrap()
+    .with_control_token(CRAWL_LIMIT_TOKEN)
+    .unwrap()
+    .with_public_crawl_spend_cap(cap);
+    if proxy {
+        app = app.with_trusted_crawl_proxy();
+    }
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(app).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (origin, server)
+}
+
+async fn assert_public_crawl_limited(response: reqwest::Response, max_wait: u64, reason: &str) {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait = response.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!((1..=max_wait).contains(&wait));
+    assert!(response.json::<Value>().await.unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains(reason));
+}
+
+#[tokio::test]
+async fn public_crawls_have_per_client_and_global_request_limits() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, server) = serve_limited_crawls(
+        coordinator(&root.path().join("journal.jsonl"), mock),
+        20_000,
+        true,
+    )
+    .await;
+    let client = Client::new();
+    let attempt = |forwarded: String| {
+        client
+            .post(format!("{origin}/api/crawl"))
+            .header("x-forwarded-for", forwarded)
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"bad page"}))
+    };
+    for i in 1..=30 {
+        // Only the proxy-appended value identifies the peer.
+        assert_eq!(
+            attempt(format!("203.0.113.{i}, 192.0.2.1"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_public_crawl_limited(
+        attempt("192.0.2.1".into()).send().await.unwrap(),
+        60,
+        "request limit",
+    )
+    .await;
+    for _ in 0..30 {
+        assert_eq!(
+            attempt("192.0.2.2".into()).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_public_crawl_limited(
+        attempt("192.0.2.3".into()).send().await.unwrap(),
+        60,
+        "request limit",
+    )
+    .await;
+    let paid = |token| {
+        client
+            .post(format!("{origin}/api/crawl"))
+            .header("x-bajillion-control", token)
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+    };
+    assert_public_crawl_limited(paid("1").send().await.unwrap(), 60, "request limit").await;
+    assert_eq!(
+        paid(CRAWL_LIMIT_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["receiptVerified"],
+        true
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn public_crawls_respect_spend_cap_and_keep_operator_reserve_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let client = Client::new();
+    let mut registry = registry();
+    registry.agents.get_mut("agent").unwrap().budget_tinybars = 40;
+    let c = || {
+        Coordinator::open(
+            &root.path().join("journal.jsonl"),
+            registry.clone(),
+            operator(),
+            NAMESPACE,
+            mock.clone(),
+            Arc::new(NoopAuditSink),
+        )
+        .unwrap()
+    };
+    let crawl = |origin: &str| {
+        client
+            .post(format!("{origin}/api/crawl"))
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}))
+    };
+    let (origin, server) = serve_limited_crawls(c(), 10, false).await;
+    crawl(&origin)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_public_crawl_limited(crawl(&origin).send().await.unwrap(), 86_400, "spend cap").await;
+    crawl(&origin)
+        .header("x-bajillion-control", CRAWL_LIMIT_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+
+    let (origin, server) = serve_limited_crawls(c(), 20_000, false).await;
+    assert_public_crawl_limited(
+        crawl(&origin).send().await.unwrap(),
+        86_400,
+        "public allowance",
+    )
+    .await;
+    let paid: Value = crawl(&origin)
+        .header("x-bajillion-control", CRAWL_LIMIT_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(paid["receipt"]["cumulativeAmount"], "30");
+    server.abort();
+}
+
+#[tokio::test]
+async fn concurrent_public_crawls_for_one_agent_all_pay_exactly_once() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, server) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..24 {
+        let request = client
+            .post(format!("{origin}/api/crawl"))
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":"today"}));
+        requests.spawn(async move {
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            let receipt: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{receipt}");
+            receipt
+        });
+    }
+    let mut ids = BTreeSet::new();
+    let mut amounts = BTreeSet::new();
+    while let Some(result) = requests.join_next().await {
+        let trace = result.unwrap();
+        assert_eq!(trace["receiptVerified"], true);
+        assert_eq!(trace["paymentResponse"]["success"], true);
+        assert!(ids.insert(
+            trace["paymentResponse"]["commitmentId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        ));
+        assert!(amounts.insert(
+            trace["receipt"]["cumulativeAmount"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        ));
+    }
+    assert_eq!(amounts, (1..=24).map(|count| count * 10).collect());
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["stats"]["accepted"], 24);
+    assert_eq!(state["stats"]["epochAccruedTinybars"], "240");
+    assert_eq!(state["agents"][0]["remainingTinybars"], "9760");
     server.abort();
 }
 

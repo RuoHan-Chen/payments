@@ -583,6 +583,39 @@ impl Coordinator {
         )
     }
 
+    pub(crate) fn public_crawl_capacity(&self, id: &str) -> Result<u64> {
+        let agent = self
+            .registry()
+            .agents
+            .get(id)
+            .ok_or(Error::NotFound("agent"))?;
+        let spent = self.spent.get(id).copied().unwrap_or_default();
+        let budget = (agent.budget_tinybars / 2).saturating_sub(spent);
+        if self.settlement.is_mock() || budget == 0 {
+            return Ok(budget);
+        }
+        let funding = self
+            .payer_escrow
+            .get(&agent.payer_address)
+            .ok_or(Error::Conflict(
+                "payer escrow unavailable; refresh and retry",
+            ))?;
+        let open_spend = self.payer_open_spend(id)?;
+        // The journal includes settled debits that are no longer in the escrow balance.
+        let funded = u128::from(funding.balance) + u128::from(spent.saturating_sub(open_spend));
+        let reserve = funded.div_ceil(2) as u64;
+        if funding.forced_at != 0 {
+            return Ok(0);
+        }
+        Ok(budget.min(
+            funding
+                .balance
+                .saturating_sub(funding.soft_amount)
+                .saturating_sub(open_spend)
+                .saturating_sub(reserve),
+        ))
+    }
+
     pub fn with_committee(mut self, committee: ValidatorCommittee) -> Self {
         self.committee = Some(committee);
         self
@@ -1798,6 +1831,7 @@ impl Coordinator {
         let agents: Vec<_> = self.registry().agents.iter().map(|(id, a)| json!({
             "id":id, "name":a.name, "budgetTinybars":a.budget_tinybars.to_string(),
             "payerAddress":display_hex(&a.payer_address), "payerEscrow":self.payer_escrow.get(&a.payer_address),
+            "publicCrawlCapacityTinybars":self.public_crawl_capacity(id).unwrap_or_default().to_string(),
             "remainingTinybars":(a.budget_tinybars - self.spent.get(id).copied().unwrap_or_default()).to_string(),
         })).collect();
         let publishers: Vec<_> = self.registry().publishers.iter().map(|(id, p)| {

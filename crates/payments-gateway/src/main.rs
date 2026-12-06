@@ -280,9 +280,12 @@ async fn main() -> Result<()> {
     if let Some(upstreams) = upstreams {
         app = app.with_upstreams(upstreams);
     }
+    if env::var("BAJILLION_TRUST_CRAWL_PROXY").as_deref() == Ok("1") {
+        app = app.with_trusted_crawl_proxy();
+    }
     eprintln!("Bajillion gateway listening at {}", listener.local_addr()?);
     tokio::select! {
-        result = axum::serve(listener, router(app.clone())) => result?,
+        result = axum::serve(listener, router(app.clone()).into_make_service_with_connect_info::<SocketAddr>()) => result?,
         () = app.watch_forced_exits(std::time::Duration::from_secs(2)) => (),
     }
     Ok(())

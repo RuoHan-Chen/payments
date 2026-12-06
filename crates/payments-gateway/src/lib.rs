@@ -2,6 +2,7 @@ pub mod audit;
 pub mod challenge;
 pub mod committee;
 pub mod coordinator;
+mod crawl_limits;
 pub mod da;
 pub mod http;
 pub mod journal;
@@ -27,6 +28,11 @@ pub enum Error {
     NotFound(&'static str),
     #[error("conflict: {0}")]
     Conflict(&'static str),
+    #[error("{reason}")]
+    RateLimited {
+        reason: &'static str,
+        retry_after: u64,
+    },
     #[error("settlement: {0}")]
     Settlement(String),
     #[error("journal I/O: {0}")]
