@@ -24,6 +24,13 @@ pub struct Prepared {
     states: States<PublicKey, Digest, u64>,
 }
 
+impl Prepared {
+    /// Borrows the signed request without recording an outcome.
+    pub fn signed_request(&self) -> &SignedRequest {
+        &self.request
+    }
+}
+
 /// Builds sender-signed Bajillion requests from trace payments.
 pub struct Client {
     keys: Vec<PrivateKey>,

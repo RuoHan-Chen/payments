@@ -1,0 +1,587 @@
+use crate::{
+    display_hex, merkle::keccak, parse_hex, Address, Error, Hash, Manifest, Payout, Result,
+};
+use async_trait::async_trait;
+use rlp::RlpStream;
+use secp256k1::{Message, Secp256k1, SecretKey};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInfo {
+    pub chain_id: u64,
+    pub escrow: Address,
+    pub rpc_value_multiplier: u64,
+}
+
+impl NetworkInfo {
+    pub fn new(chain_id: u64, escrow: Address) -> Self {
+        Self {
+            chain_id,
+            escrow,
+            rpc_value_multiplier: if chain_id == 296 { 10_000_000_000 } else { 1 },
+        }
+    }
+
+    pub fn rpc_value(&self, tinybars: u64) -> u128 {
+        u128::from(tinybars) * u128::from(self.rpc_value_multiplier)
+    }
+
+    pub fn tinybars(&self, value: u128) -> Result<u64> {
+        let factor = u128::from(self.rpc_value_multiplier);
+        if factor == 0 || !value.is_multiple_of(factor) {
+            return Err(Error::Invalid(
+                "RPC amount is not an integral tinybar value",
+            ));
+        }
+        (value / factor)
+            .try_into()
+            .map_err(|_| Error::Invalid("RPC balance exceeds u64 tinybars"))
+    }
+
+    pub fn tx_link(&self, hash: &str) -> Option<String> {
+        (self.chain_id == 296 && !hash.is_empty())
+            .then(|| format!("https://hashscan.io/testnet/transaction/{hash}"))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PublishedClose {
+    pub claim_root: Hash,
+    pub matrix_root: Hash,
+    pub total_payout: u128,
+    pub tx_hash: String,
+}
+
+pub(crate) type CloseHistory = BTreeMap<u64, (Manifest, String)>;
+pub(crate) type Claims = BTreeMap<(u64, Address), String>;
+
+#[async_trait]
+pub trait SettlementAdapter: Send + Sync {
+    async fn publish_close(&self, manifest: &Manifest) -> Result<String>;
+    async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String>;
+    async fn claim_batch(&self, epoch: u64, payouts: &[Payout]) -> Result<String>;
+    async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>>;
+    async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>>;
+    async fn escrow_balance(&self) -> Result<u64>;
+    fn network_info(&self) -> &NetworkInfo;
+    fn restore_from_journal(&self, _: &CloseHistory, _: &Claims) -> Result<()> {
+        Ok(())
+    }
+    fn is_mock(&self) -> bool {
+        false
+    }
+}
+
+#[async_trait]
+pub trait AuditSink: Send + Sync {
+    async fn record_close(&self, manifest: &Manifest) -> Result<()>;
+}
+
+pub struct NoopAuditSink;
+
+#[async_trait]
+impl AuditSink for NoopAuditSink {
+    async fn record_close(&self, _: &Manifest) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct MockChain {
+    unallocated: u64,
+    closes: CloseHistory,
+    claims: Claims,
+}
+
+#[derive(Clone)]
+pub struct MockSettlementAdapter {
+    info: NetworkInfo,
+    chain: Arc<Mutex<MockChain>>,
+}
+
+impl MockSettlementAdapter {
+    pub fn new(info: NetworkInfo, unallocated: u64) -> Self {
+        Self {
+            info,
+            chain: Arc::new(Mutex::new(MockChain {
+                unallocated,
+                ..MockChain::default()
+            })),
+        }
+    }
+}
+
+#[async_trait]
+impl SettlementAdapter for MockSettlementAdapter {
+    fn restore_from_journal(&self, closes: &CloseHistory, claims: &Claims) -> Result<()> {
+        let mut chain = self.chain.lock().unwrap();
+        if chain.closes.is_empty() {
+            chain.unallocated =
+                closes
+                    .values()
+                    .try_fold(chain.unallocated, |balance, (manifest, _)| {
+                        u64::try_from(manifest.total_payout)
+                            .ok()
+                            .and_then(|amount| balance.checked_sub(amount))
+                            .ok_or(Error::Conflict("underfunded mock escrow in journal"))
+                    })?;
+            chain.closes.clone_from(closes);
+            chain.claims.clone_from(claims);
+        }
+        Ok(())
+    }
+
+    fn is_mock(&self) -> bool {
+        true
+    }
+
+    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
+        let mut chain = self.chain.lock().unwrap();
+        if manifest.epoch != chain.closes.len() as u64 + 1 || manifest.total_payout == 0 {
+            return Err(Error::Conflict("invalid mock epoch or payout"));
+        }
+        chain.unallocated = u64::try_from(manifest.total_payout)
+            .ok()
+            .and_then(|amount| chain.unallocated.checked_sub(amount))
+            .ok_or(Error::Conflict("underfunded escrow"))?;
+        let hash = format!("mock-close-{}", manifest.epoch);
+        chain
+            .closes
+            .insert(manifest.epoch, (manifest.clone(), hash.clone()));
+        Ok(hash)
+    }
+
+    async fn claim_payout(&self, epoch: u64, payout: &Payout) -> Result<String> {
+        self.claim_batch(epoch, std::slice::from_ref(payout)).await
+    }
+
+    async fn claim_batch(&self, epoch: u64, payouts: &[Payout]) -> Result<String> {
+        let mut chain = self.chain.lock().unwrap();
+        let (manifest, _) = chain.closes.get(&epoch).ok_or(Error::NotFound("epoch"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for payout in payouts {
+            if !manifest.payouts.contains(payout)
+                || !seen.insert(payout.publisher)
+                || chain.claims.contains_key(&(epoch, payout.publisher))
+            {
+                return Err(Error::Conflict("invalid or duplicate claim"));
+            }
+        }
+        let hash = format!("mock-claim-{epoch}-{}", chain.claims.len() + 1);
+        for payout in payouts {
+            chain.claims.insert((epoch, payout.publisher), hash.clone());
+        }
+        Ok(hash)
+    }
+
+    async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>> {
+        Ok(self
+            .chain
+            .lock()
+            .unwrap()
+            .closes
+            .get(&epoch)
+            .map(|(manifest, tx_hash)| PublishedClose {
+                claim_root: manifest.claim_root,
+                matrix_root: manifest.matrix_root,
+                total_payout: manifest.total_payout,
+                tx_hash: tx_hash.clone(),
+            }))
+    }
+
+    async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>> {
+        Ok(self
+            .chain
+            .lock()
+            .unwrap()
+            .claims
+            .get(&(epoch, publisher))
+            .cloned())
+    }
+
+    async fn escrow_balance(&self) -> Result<u64> {
+        Ok(self.chain.lock().unwrap().unallocated)
+    }
+    fn network_info(&self) -> &NetworkInfo {
+        &self.info
+    }
+}
+
+pub struct EvmMerkleSettlement {
+    info: NetworkInfo,
+    rpc_url: String,
+    client: reqwest::Client,
+    secret: SecretKey,
+    sender: Address,
+    send_lock: tokio::sync::Mutex<()>,
+}
+
+impl EvmMerkleSettlement {
+    pub async fn connect(
+        rpc_url: String,
+        info: NetworkInfo,
+        private_key: [u8; 32],
+    ) -> Result<Self> {
+        let secret = SecretKey::from_slice(&private_key)
+            .map_err(|_| Error::Invalid("invalid EVM signing key"))?;
+        let public = secp256k1::PublicKey::from_secret_key(&Secp256k1::new(), &secret)
+            .serialize_uncompressed();
+        let sender = keccak(&public[1..])[12..].try_into().unwrap();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| Error::Settlement("could not initialize RPC client".into()))?;
+        let adapter = Self {
+            info,
+            rpc_url,
+            client,
+            secret,
+            sender,
+            send_lock: tokio::sync::Mutex::new(()),
+        };
+        if adapter.quantity("eth_chainId", json!([])).await? != u128::from(adapter.info.chain_id) {
+            return Err(Error::Conflict(
+                "RPC chain ID does not match settlement configuration",
+            ));
+        }
+        if adapter
+            .rpc(
+                "eth_getCode",
+                json!([display_hex(&adapter.info.escrow), "latest"]),
+            )
+            .await?
+            .as_str()
+            == Some("0x")
+        {
+            return Err(Error::Invalid("escrow has no deployed bytecode"));
+        }
+        Ok(adapter)
+    }
+
+    pub async fn deposit(&self, tinybars: u64) -> Result<String> {
+        if tinybars == 0 {
+            return Err(Error::Invalid("zero deposit"));
+        }
+        self.send(calldata("deposit()", &[]), self.info.rpc_value(tinybars))
+            .await
+    }
+
+    pub async fn account_balance(&self, account: Address) -> Result<u64> {
+        self.info.tinybars(
+            self.quantity("eth_getBalance", json!([display_hex(&account), "latest"]))
+                .await?,
+        )
+    }
+
+    async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        let response = self
+            .client
+            .post(&self.rpc_url)
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+            }))
+            .send()
+            .await
+            .map_err(|_| Error::Settlement(format!("{method}: RPC transport error")))?
+            .error_for_status()
+            .map_err(|_| Error::Settlement(format!("{method}: RPC HTTP error")))?;
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|_| Error::Settlement(format!("{method}: invalid RPC response")))?;
+        if let Some(error) = body.get("error") {
+            let code = error
+                .get("code")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            let detail = error.get("message").and_then(Value::as_str).unwrap_or("");
+            let reason = if detail.to_ascii_lowercase().contains("revert") {
+                "execution reverted"
+            } else {
+                "RPC rejected call"
+            };
+            return Err(Error::Settlement(format!("{method}: {reason} ({code})")));
+        }
+        body.get("result")
+            .cloned()
+            .ok_or_else(|| Error::Settlement(format!("{method}: missing RPC result")))
+    }
+
+    async fn quantity(&self, name: &str, params: Value) -> Result<u128> {
+        quantity(&self.rpc(name, params).await?)
+    }
+
+    async fn call(&self, data: Vec<u8>) -> Result<Value> {
+        self.rpc(
+            "eth_call",
+            json!([{"to":display_hex(&self.info.escrow),"data": display_hex(&data)}, "latest"]),
+        )
+        .await
+    }
+
+    async fn send(&self, data: Vec<u8>, value: u128) -> Result<String> {
+        let _guard = self.send_lock.lock().await;
+        let from = display_hex(&self.sender);
+        let to = display_hex(&self.info.escrow);
+        let nonce = self
+            .quantity("eth_getTransactionCount", json!([from, "pending"]))
+            .await?;
+        let price = self.quantity("eth_gasPrice", json!([])).await?;
+        let estimate = self.quantity("eth_estimateGas", json!([{"from":from,"to":to,"data":display_hex(&data),"value":format!("0x{value:x}")}])).await?;
+        let gas = estimate
+            .checked_add(estimate / 5)
+            .ok_or(Error::Invalid("gas overflow"))?;
+        let raw = self.sign(nonce, price, gas, value, &data);
+        let hash = display_hex(&keccak(&raw));
+        let result = self
+            .rpc("eth_sendRawTransaction", json!([display_hex(&raw)]))
+            .await?;
+        if result.as_str() != Some(&hash) {
+            return Err(Error::Settlement(
+                "RPC returned an unexpected transaction hash".into(),
+            ));
+        }
+        for _ in 0..40 {
+            let receipt = self.rpc("eth_getTransactionReceipt", json!([hash])).await?;
+            if !receipt.is_null() {
+                return if quantity(&receipt["status"])? == 1 {
+                    Ok(hash)
+                } else {
+                    Err(Error::Settlement(format!("transaction reverted: {hash}")))
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Err(Error::Settlement(format!(
+            "transaction receipt pending: {hash}"
+        )))
+    }
+
+    fn sign(&self, nonce: u128, price: u128, gas: u128, value: u128, data: &[u8]) -> Vec<u8> {
+        let fields = |s: &mut RlpStream| {
+            s.append(&nonce)
+                .append(&price)
+                .append(&gas)
+                .append(&self.info.escrow.as_slice())
+                .append(&value)
+                .append(&data);
+        };
+        let chain = u128::from(self.info.chain_id);
+        let mut unsigned = RlpStream::new_list(9);
+        fields(&mut unsigned);
+        unsigned
+            .append(&chain)
+            .append_empty_data()
+            .append_empty_data();
+        let sig = Secp256k1::new()
+            .sign_ecdsa_recoverable(&Message::from_digest(keccak(&unsigned.out())), &self.secret);
+        let (recovery, signature) = sig.serialize_compact();
+        let mut signed = RlpStream::new_list(9);
+        fields(&mut signed);
+        signed.append(&(chain * 2 + 35 + recovery.to_i32() as u128));
+        for component in signature.chunks_exact(32) {
+            let trimmed = &component[component.iter().position(|&b| b != 0).unwrap_or(32)..];
+            signed.append(&trimmed);
+        }
+        signed.out().to_vec()
+    }
+
+    async fn event(&self, topics: Vec<String>) -> Result<Value> {
+        // Query the unique indexed event for this epoch/publisher.
+        let result = self.rpc("eth_getLogs", json!([{
+            "address": display_hex(&self.info.escrow), "fromBlock":"0x0", "toBlock":"latest", "topics": topics,
+        }])).await?;
+        let logs = result
+            .as_array()
+            .ok_or_else(|| Error::Settlement("invalid event response".into()))?;
+        match logs.as_slice() {
+            [log] => Ok(log.clone()),
+            [] => Err(Error::Settlement(
+                "transaction event not indexed yet".into(),
+            )),
+            _ => Err(Error::Conflict("multiple matching escrow events")),
+        }
+    }
+}
+
+#[async_trait]
+impl SettlementAdapter for EvmMerkleSettlement {
+    async fn publish_close(&self, manifest: &Manifest) -> Result<String> {
+        self.send(
+            calldata(
+                "closeEpoch(uint64,bytes32,bytes32,uint256,bytes)",
+                &[
+                    word(manifest.epoch),
+                    manifest.claim_root,
+                    manifest.matrix_root,
+                    wide(manifest.total_payout),
+                    word(160),
+                    word(0),
+                ],
+            ),
+            0,
+        )
+        .await
+    }
+
+    async fn claim_payout(&self, epoch: u64, p: &Payout) -> Result<String> {
+        let mut words = vec![
+            word(epoch),
+            address_word(p.publisher),
+            word(p.amount_tinybars),
+            word(128),
+            word(p.proof.len() as u64),
+        ];
+        words.extend(&p.proof);
+        self.send(
+            calldata("claim(uint64,address,uint256,bytes32[])", &words),
+            0,
+        )
+        .await
+    }
+
+    async fn claim_batch(&self, epoch: u64, payouts: &[Payout]) -> Result<String> {
+        let len = payouts.len() as u64;
+        let mut words = vec![
+            word(epoch),
+            word(128),
+            word(128 + 32 * (1 + len)),
+            word(128 + 64 * (1 + len)),
+            word(len),
+        ];
+        words.extend(payouts.iter().map(|p| address_word(p.publisher)));
+        words.push(word(len));
+        words.extend(payouts.iter().map(|p| word(p.amount_tinybars)));
+        words.push(word(len));
+        let mut offset = 32 * len;
+        for payout in payouts {
+            words.push(word(offset));
+            offset += 32 * (1 + payout.proof.len() as u64);
+        }
+        for payout in payouts {
+            words.push(word(payout.proof.len() as u64));
+            words.extend(&payout.proof);
+        }
+        self.send(
+            calldata("claimBatch(uint64,address[],uint256[],bytes32[][])", &words),
+            0,
+        )
+        .await
+    }
+
+    async fn query_epoch_root(&self, epoch: u64) -> Result<Option<PublishedClose>> {
+        let claim_root = hash(
+            &self
+                .call(calldata("epochClaimRoots(uint64)", &[word(epoch)]))
+                .await?,
+        )?;
+        if claim_root == [0; 32] {
+            return Ok(None);
+        }
+        let event = self
+            .event(vec![
+                display_hex(&keccak(b"EpochClosed(uint64,bytes32,bytes32,uint256)")),
+                display_hex(&word(epoch)),
+            ])
+            .await?;
+        let fields: [u8; 96] = parse_hex(event["data"].as_str().unwrap_or_default())?;
+        if fields[..32] != claim_root || fields[64..80] != [0; 16] {
+            return Err(Error::Conflict("escrow event and root do not match"));
+        }
+        Ok(Some(PublishedClose {
+            claim_root,
+            matrix_root: fields[32..64].try_into().unwrap(),
+            total_payout: u128::from_be_bytes(fields[80..].try_into().unwrap()),
+            tx_hash: transaction_hash(&event)?,
+        }))
+    }
+
+    async fn query_claim(&self, epoch: u64, publisher: Address) -> Result<Option<String>> {
+        let data = self
+            .call(calldata(
+                "claimed(uint64,address)",
+                &[word(epoch), address_word(publisher)],
+            ))
+            .await?;
+        if quantity(&data)? == 0 {
+            return Ok(None);
+        }
+        let event = self
+            .event(vec![
+                display_hex(&keccak(b"PayoutClaimed(uint64,address,uint256)")),
+                display_hex(&word(epoch)),
+                display_hex(&address_word(publisher)),
+            ])
+            .await?;
+        Ok(Some(transaction_hash(&event)?))
+    }
+
+    async fn escrow_balance(&self) -> Result<u64> {
+        quantity(&self.call(calldata("unallocatedEscrow()", &[])).await?)?
+            .try_into()
+            .map_err(|_| Error::Invalid("escrow exceeds u64 tinybars"))
+    }
+
+    fn network_info(&self) -> &NetworkInfo {
+        &self.info
+    }
+}
+
+fn transaction_hash(event: &Value) -> Result<String> {
+    Ok(display_hex(&hash(&event["transactionHash"])?))
+}
+fn hash(value: &Value) -> Result<Hash> {
+    parse_hex(value.as_str().unwrap_or_default())
+}
+fn quantity(value: &Value) -> Result<u128> {
+    value
+        .as_str()
+        .and_then(|s| s.strip_prefix("0x"))
+        .and_then(|s| u128::from_str_radix(s, 16).ok())
+        .ok_or_else(|| Error::Settlement("invalid RPC quantity".into()))
+}
+fn word(value: u64) -> Hash {
+    wide(u128::from(value))
+}
+fn wide(value: u128) -> Hash {
+    let mut word = [0; 32];
+    word[16..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+fn address_word(address: Address) -> Hash {
+    let mut word = [0; 32];
+    word[12..].copy_from_slice(&address);
+    word
+}
+fn calldata(signature: &str, words: &[Hash]) -> Vec<u8> {
+    let mut data = keccak(signature.as_bytes())[..4].to_vec();
+    data.extend(words.iter().flatten());
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_hedera_weibars_only_at_rpc_boundary() {
+        let hedera = NetworkInfo::new(296, [0; 20]);
+        assert_eq!(hedera.rpc_value(100_000_000), 1_000_000_000_000_000_000);
+        assert_eq!(
+            hedera.tinybars(1_000_000_000_000_000_000).unwrap(),
+            100_000_000
+        );
+        assert_eq!(hedera.rpc_value(1), 10_000_000_000);
+        assert!(hedera.tinybars(1).is_err());
+        let local = NetworkInfo::new(31337, [0; 20]);
+        assert_eq!(local.rpc_value(100_000_000), 100_000_000);
+        assert_eq!(local.tinybars(100_000_000).unwrap(), 100_000_000);
+    }
+}
