@@ -1089,7 +1089,7 @@ async fn docs_serves_public_x402_quickstart() {
         "PAYMENT-REQUIRED",
         "PAYMENT-SIGNATURE",
         "createBajillionClient",
-        "fetchAndVerifyDaBundle",
+        "fetchAndVerifyDaBundle(gatewayUrl, receipt.extra.epoch)",
     ] {
         assert!(docs.contains(content), "missing {content}");
     }

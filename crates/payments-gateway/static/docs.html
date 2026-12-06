@@ -67,8 +67,10 @@ const $ = id => document.getElementById(id);
 const origin = window.location.origin;
 $('origin').textContent = origin;
 $('curl').textContent = 'curl -i ' + origin + '/crawl/city-desk/breaking-news';
-function snippets(epoch) {
+function evidenceSnippet(epoch) {
   $('evidence').textContent = 'curl -fsS ' + origin + '/api/da/' + epoch;
+}
+evidenceSnippet(1);
   $('sdk').textContent = `import { createBajillionClient, fetchAndVerifyDaBundle } from '@x402/hedera-bajillion';
 import { signCommonwareRequest } from './my-commonware-signer.mjs';
 
@@ -83,11 +85,13 @@ const client = createBajillionClient({
 const { body, receipt } = await client.fetchWithPayment('/crawl/city-desk/breaking-news');
 console.log(new TextDecoder().decode(body), receipt?.commitmentId);
 
-// Run after the epoch is committed; select the matching epoch from /api/state.
-const bundle = await fetchAndVerifyDaBundle(gatewayUrl, ${epoch});
-console.log(bundle.da_hash);`;
+if (!receipt) throw new Error('Paid response is missing its receipt');
+
+async function verifyReceiptEpoch() {
+  const bundle = await fetchAndVerifyDaBundle(gatewayUrl, receipt.extra.epoch);
+  console.log(bundle.da_hash);
 }
-snippets(1);
+// Call verifyReceiptEpoch() after the receipt's epoch is committed in /api/state.`;
 function hashscan(id, value, path, valid) {
   $(id).textContent = value || 'Not configured';
   if (!valid) return;
@@ -109,8 +113,8 @@ async function load() {
     hashscan('escrow', s.escrow_address, 'contract', s.chain_id === 296 && /^0x[\da-f]{40}$/i.test(s.escrow_address));
     hashscan('hcs', s.hcs_topic_id, 'topic', s.chain_id === 296 && /^\d+\.\d+\.\d+$/.test(s.hcs_topic_id));
     const epoch = s.history.at(-1)?.epoch;
-    if (Number.isSafeInteger(epoch) && epoch > 0) snippets(epoch);
-    $('network-status').textContent = epoch ? 'Evidence snippets use the latest committed epoch.' : 'No committed epoch yet. Evidence snippets use epoch 1 as an example.';
+    if (Number.isSafeInteger(epoch) && epoch > 0) evidenceSnippet(epoch);
+    $('network-status').textContent = epoch ? 'The evidence curl example uses the latest committed epoch.' : 'No committed epoch yet. The evidence curl example uses epoch 1.';
   } catch {
     $('network-status').textContent = 'Live state is unavailable; the origin-based examples are still ready to copy.';
   }
