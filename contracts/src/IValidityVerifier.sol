@@ -2,9 +2,6 @@
 pragma solidity ^0.8.28;
 
 interface IValidityVerifier {
-    function verifyForcedExitLock(uint64 epoch, address payer, uint256 lockedDebit, bytes calldata proof)
-        external view returns (bool);
-
     function verifyClose(
         address caller,
         uint64 epoch,

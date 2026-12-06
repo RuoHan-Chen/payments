@@ -2,12 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {BajillionEscrow} from "../src/BajillionEscrow.sol";
-import {CommitteeVerifier} from "../src/CommitteeVerifier.sol";
 import {OperatorVerifier} from "../src/OperatorVerifier.sol";
 
 interface Vm {
-    function addr(uint256 key) external returns (address);
-    function sign(uint256 key, bytes32 digest) external returns (uint8, bytes32, bytes32);
     function chainId(uint256 newChainId) external;
     function deal(address account, uint256 balance) external;
     function expectRevert(bytes4 selector) external;
@@ -350,60 +347,25 @@ contract BajillionEscrowTest {
         require(escrow.lastEpoch() == 2 && escrow.epochRemaining(2) == SECOND);
     }
 
-    function testForcedExitLockPreventsPayerRecoveringSpentFunds() public {
-        address[] memory validators = new address[](3);
-        for (uint256 i; i < validators.length; ++i) validators[i] = vm.addr(i + 1);
-        CommitteeVerifier committee = new CommitteeVerifier(validators, 2);
-        vm.prank(OWNER);
-        escrow.setVerifier(address(committee));
-        escrow.deposit{value: 100}();
+    function testForcedExitShortfallRefundsExcessAfterDustDeposit() public {
+        escrow.deposit{value: 2 * AMOUNT}();
         escrow.requestForcedWithdraw();
-        bytes32 lockPayload = keccak256(
-            abi.encode("FORCED_EXIT_LOCK", block.chainid, address(escrow), uint64(1), address(this), uint256(30))
-        );
-        bytes memory lockProof = _quorum(lockPayload);
-        vm.expectRevert(BajillionEscrow.InvalidProof.selector);
-        escrow.lockForcedExitDebit(1, address(this), 29, lockProof);
-        escrow.lockForcedExitDebit(1, address(this), 30, lockProof);
-        uint256 before = address(this).balance;
         vm.warp(block.timestamp + 60);
         escrow.executeForcedWithdraw();
-        require(address(this).balance == before + 70);
-        require(escrow.payerEscrow(address(this)) == 30);
+        vm.deal(BOB, 1);
+        vm.prank(BOB);
+        escrow.depositFor{value: 1}(address(this));
 
-        BajillionEscrow.CloseDeltas memory deltas = _debit(30);
-        bytes32 root = _leaf(ALICE, 30);
-        escrow.closeEpoch(1, root, MATRIX, 30, deltas, _closeProof(1, root, 30, deltas));
-        require(escrow.forcedExitLockedDebit(address(this)) == 0 && escrow.forcedExitLockedEpoch(address(this)) == 0);
-        uint256 publisherBefore = ALICE.balance;
-        escrow.claim(1, ALICE, 30, new bytes32[](0));
-        require(ALICE.balance == publisherBefore + 30);
+        vm.deal(OPERATOR, AMOUNT);
+        vm.prank(OPERATOR);
+        escrow.closeEpoch{value: AMOUNT}(1, _leaf(ALICE, AMOUNT), MATRIX, AMOUNT, _debit(AMOUNT), "");
+        require(OPERATOR.balance == 1);
+        require(address(escrow).balance == AMOUNT && escrow.epochRemaining(1) == AMOUNT);
+        require(escrow.payerEscrow(address(this)) == 0 && escrow.totalPayerEscrow() == 0);
 
-        escrow.depositFor{value: 1}(BOB);
-        BajillionEscrow.CloseDeltas memory next = _debit(1);
-        next.payers[0] = BOB;
-        escrow.closeEpoch(2, root, MATRIX, 1, next, _closeProof(2, root, 1, next));
-        require(escrow.lastEpoch() == 2);
-    }
-
-    function _closeProof(uint64 epoch, bytes32 root, uint256 total, BajillionEscrow.CloseDeltas memory deltas)
-        private returns (bytes memory)
-    {
-        return _quorum(keccak256(abi.encode(
-            block.chainid, address(escrow), epoch, root, MATRIX, total,
-            keccak256(abi.encode(deltas.payers, deltas.debits)),
-            keccak256(abi.encode(deltas.withdrawPayers, deltas.withdrawAmounts))
-        )));
-    }
-
-    function _quorum(bytes32 payload) private returns (bytes memory) {
-        bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", payload));
-        bytes[] memory sigs = new bytes[](2);
-        for (uint256 i; i < sigs.length; ++i) {
-            (uint8 v, bytes32 r, bytes32 s) = vm.sign(i + 1, digest);
-            sigs[i] = abi.encodePacked(r, s, v);
-        }
-        return abi.encode(sigs);
+        uint256 before = ALICE.balance;
+        escrow.claim(1, ALICE, AMOUNT, new bytes32[](0));
+        require(ALICE.balance == before + AMOUNT && address(escrow).balance == 0);
     }
 
     receive() external payable {}
