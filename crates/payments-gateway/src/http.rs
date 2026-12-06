@@ -124,7 +124,7 @@ impl App {
                         .lock()
                         .await
                         .close_for_forced_exit(poll.epoch)
-                        .await
+                        .await;
                 }
                 Ok(false) => (),
                 Err(error) => read_error = Some(error),
