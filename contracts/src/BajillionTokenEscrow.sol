@@ -33,7 +33,6 @@ contract BajillionTokenEscrow {
     error InvalidPayer();
     error DuplicatePayer();
     error InvalidWithdrawal();
-    error ForcedExitReady();
 
     struct CloseDeltas {
         address[] payers;
@@ -69,6 +68,7 @@ contract BajillionTokenEscrow {
     mapping(address => SoftWithdraw) public softWithdrawals;
     mapping(address => uint256) public claimableWithdrawals;
     mapping(address => uint256) public forcedWithdrawRequestedAt;
+    mapping(address => uint256) private forcedExitEpoch;
     uint64 public immutable forcedWithdrawDelay;
     mapping(uint64 => bytes32) public epochClaimRoots;
     mapping(uint64 => bytes32) public epochMatrixRoots;
@@ -111,11 +111,9 @@ contract BajillionTokenEscrow {
         if (halted) revert ContractHalted();
         if (payer == address(0)) revert InvalidPayer();
         if (amount == 0) revert ZeroAmount();
-        uint256 beforeBalance = token.balanceOf(address(this));
         payerEscrow[payer] += amount;
         totalPayerEscrow += amount;
-        _transfer(abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount)));
-        if (token.balanceOf(address(this)) != beforeBalance + amount) revert InexactTransfer();
+        _pull(amount);
         emit Deposited(msg.sender, payer, amount);
     }
 
@@ -155,6 +153,7 @@ contract BajillionTokenEscrow {
         delete payerEscrow[msg.sender];
         delete softWithdrawals[msg.sender];
         delete forcedWithdrawRequestedAt[msg.sender];
+        forcedExitEpoch[msg.sender] = uint256(lastEpoch) + 1;
         totalPayerEscrow -= amount;
         if (amount != 0) _pay(payable(msg.sender), amount);
         emit ForcedWithdrawExecuted(msg.sender, amount);
@@ -163,6 +162,10 @@ contract BajillionTokenEscrow {
     function _forcedExitReady(address payer) private view returns (bool) {
         uint256 requestedAt = forcedWithdrawRequestedAt[payer];
         return requestedAt != 0 && block.timestamp >= requestedAt + forcedWithdrawDelay;
+    }
+
+    function forcedExitCompleted(address payer) external view returns (bool) {
+        return forcedExitEpoch[payer] == uint256(lastEpoch) + 1;
     }
 
     function setVerifier(address newVerifier) external onlyOwner {
@@ -176,12 +179,11 @@ contract BajillionTokenEscrow {
         uint256 totalPayout,
         CloseDeltas calldata deltas,
         bytes calldata verifierProof
-    ) external {
+    ) external tokenTransfer {
         if (halted) revert Halted();
         if (uint256(epoch) != uint256(lastEpoch) + 1) revert InvalidEpoch();
         if (claimRoot == bytes32(0)) revert InvalidClaimRoot();
         if (totalPayout == 0) revert ZeroAmount();
-        if (totalPayout > totalPayerEscrow) revert InsufficientEscrow();
         if (!verifier.verifyClose(
                 msg.sender,
                 epoch,
@@ -195,9 +197,10 @@ contract BajillionTokenEscrow {
             revert InvalidClose();
         }
 
-        lastEpoch = epoch;
-        _applyDebits(deltas.payers, deltas.debits, totalPayout);
+        uint256 shortfall = _applyDebits(deltas.payers, deltas.debits, totalPayout);
         _reserveWithdrawals(deltas.withdrawPayers, deltas.withdrawAmounts);
+        if (shortfall != 0) _pull(shortfall);
+        lastEpoch = epoch;
         epochClaimRoots[epoch] = claimRoot;
         epochMatrixRoots[epoch] = matrixRoot;
         epochRemaining[epoch] = totalPayout;
@@ -211,19 +214,29 @@ contract BajillionTokenEscrow {
         }
     }
 
-    function _applyDebits(address[] calldata payers, uint256[] calldata amounts, uint256 totalPayout) private {
+    function _applyDebits(address[] calldata payers, uint256[] calldata amounts, uint256 totalPayout)
+        private
+        returns (uint256 shortfall)
+    {
         if (payers.length != amounts.length) revert LengthMismatch();
         uint256 total;
         for (uint256 i; i < payers.length; ++i) {
             _checkPayer(payers, i);
             uint256 amount = amounts[i];
             if (amount == 0) revert ZeroAmount();
-            if (amount > payerEscrow[payers[i]]) revert InsufficientEscrow();
-            payerEscrow[payers[i]] -= amount;
+            address payer = payers[i];
+            uint256 available = payerEscrow[payer];
+            if (amount > available) {
+                if (forcedExitEpoch[payer] != uint256(lastEpoch) + 1) revert InsufficientEscrow();
+                shortfall += amount - available;
+                payerEscrow[payer] = 0;
+            } else {
+                payerEscrow[payer] = available - amount;
+            }
             total += amount;
         }
         if (total != totalPayout) revert InvalidClose();
-        totalPayerEscrow -= total;
+        totalPayerEscrow -= total - shortfall;
     }
 
     function _reserveWithdrawals(address[] calldata payers, uint256[] calldata amounts) private {
@@ -231,7 +244,7 @@ contract BajillionTokenEscrow {
         for (uint256 i; i < payers.length; ++i) {
             _checkPayer(payers, i);
             address payer = payers[i];
-            if (_forcedExitReady(payer)) revert ForcedExitReady();
+            if (forcedWithdrawRequestedAt[payer] != 0 || forcedExitEpoch[payer] == uint256(lastEpoch) + 1) continue;
             uint256 amount = amounts[i];
             SoftWithdraw storage request = softWithdrawals[payer];
             if (amount == 0 || amount > request.amount || amount > payerEscrow[payer]) revert InvalidWithdrawal();
@@ -307,6 +320,12 @@ contract BajillionTokenEscrow {
         epochRemaining[epoch] -= amount;
         _pay(publisher, amount);
         emit PayoutClaimed(epoch, publisher, amount);
+    }
+
+    function _pull(uint256 amount) private {
+        uint256 beforeBalance = token.balanceOf(address(this));
+        _transfer(abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount)));
+        if (token.balanceOf(address(this)) != beforeBalance + amount) revert InexactTransfer();
     }
 
     function _pay(address recipient, uint256 amount) private {

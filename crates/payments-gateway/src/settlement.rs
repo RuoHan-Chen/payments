@@ -479,9 +479,13 @@ impl EvmMerkleSettlement {
     }
 
     async fn send(&self, data: Vec<u8>, value: u128) -> Result<String> {
+        self.send_to(self.info.escrow, data, value).await
+    }
+
+    async fn send_to(&self, recipient: Address, data: Vec<u8>, value: u128) -> Result<String> {
         let _guard = self.send_lock.lock().await;
         let from = display_hex(&self.sender);
-        let to = display_hex(&self.info.escrow);
+        let to = display_hex(&recipient);
         let nonce = self
             .quantity("eth_getTransactionCount", json!([from, "pending"]))
             .await?;
@@ -490,7 +494,7 @@ impl EvmMerkleSettlement {
         let gas = estimate
             .checked_add(estimate / 5)
             .ok_or(Error::Invalid("gas overflow"))?;
-        let raw = self.sign(nonce, price, gas, value, &data);
+        let raw = self.sign(recipient, nonce, price, gas, value, &data);
         let hash = display_hex(&keccak(&raw));
         let result = self
             .rpc("eth_sendRawTransaction", json!([display_hex(&raw)]))
@@ -516,12 +520,20 @@ impl EvmMerkleSettlement {
         )))
     }
 
-    fn sign(&self, nonce: u128, price: u128, gas: u128, value: u128, data: &[u8]) -> Vec<u8> {
+    fn sign(
+        &self,
+        recipient: Address,
+        nonce: u128,
+        price: u128,
+        gas: u128,
+        value: u128,
+        data: &[u8],
+    ) -> Vec<u8> {
         let fields = |s: &mut RlpStream| {
             s.append(&nonce)
                 .append(&price)
                 .append(&gas)
-                .append(&self.info.escrow.as_slice())
+                .append(&recipient.as_slice())
                 .append(&value)
                 .append(&data);
         };
@@ -599,9 +611,36 @@ impl SettlementAdapter for EvmMerkleSettlement {
         data.extend(word(verifier_proof.len() as u64));
         data.extend(verifier_proof);
         data.resize(data.len() + (32 - verifier_proof.len() % 32) % 32, 0);
-        let value = self
-            .forced_exit_shortfall(&manifest.payer_debits)
-            .await?
+        let shortfall = self.forced_exit_shortfall(&manifest.payer_debits).await?;
+        if let Some(token) = self.info.token {
+            if shortfall != 0 {
+                let data = calldata(
+                    "allowance(address,address)",
+                    &[address_word(self.sender), address_word(self.info.escrow)],
+                );
+                let allowance = hash(
+                    &self
+                        .rpc(
+                            "eth_call",
+                            json!([{"to":display_hex(&token),"data":display_hex(&data)}, "latest"]),
+                        )
+                        .await?,
+                )?;
+                if allowance < wide(shortfall) {
+                    self.send_to(
+                        token,
+                        calldata(
+                            "approve(address,uint256)",
+                            &[address_word(self.info.escrow), wide(shortfall)],
+                        ),
+                        0,
+                    )
+                    .await?;
+                }
+            }
+            return self.send(data, 0).await;
+        }
+        let value = shortfall
             .checked_mul(u128::from(self.info.rpc_value_multiplier))
             .ok_or(Error::Invalid(
                 "forced-exit shortfall exceeds RPC value range",
