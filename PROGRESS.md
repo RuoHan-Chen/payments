@@ -119,6 +119,8 @@ Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. Af
 - Testnet deviation: `cast balance` reported 0.64873714 HBAR and `cast gas-price` reported 1,960,000,000,000 weibars/gas. `cast estimate --create` returned 930,577 and 3,164,149 gas for the verifier and escrow respectively (~8.026 HBAR total at the quoted price, before deposits and subsequent transactions). Neither contract was deployed. The existing Milestone 3 gateway on port 3000 was not touched and still showed Epoch 4 `OPEN` with five paid crawls.
 - Limits and next step: top up a Testnet-only operator and provision gas for the demo payer signers, then deploy to a fresh escrow with a fresh journal. Verify the HCS message, committee close and both claim types on Mirror Node before switching the demo. A forced exit can leave open receipts unsettled; reconciliation and operator recovery are still needed. The demo's signing keys and verifier ownership are not independently administered.
 
+- PR #40 sweep: an epoch close can still debit a payer after its exit delay matures if the exit has not executed. The payer can then withdraw the remainder, and the publisher can still claim the finalized payout. If the exit executes first and drains funds owed in an open epoch, reconciliation is still required. `forge test -vv`: 20 passed; `cargo test -p payments-gateway`: 20 passed; workspace formatting, Clippy with `-D warnings`, and `git diff --check` exited 0.
+
 ## Current Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.

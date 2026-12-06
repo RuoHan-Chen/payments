@@ -288,12 +288,17 @@ contract BajillionEscrowTest {
         vm.expectRevert(BajillionEscrow.InvalidWithdrawal.selector);
         escrow.executeForcedWithdraw();
         vm.warp(block.timestamp + 1);
-        vm.expectRevert(BajillionEscrow.ForcedExitReady.selector);
         _close(_leaf(ALICE, AMOUNT), AMOUNT);
+        require(escrow.payerEscrow(address(this)) == TOTAL / 2 - AMOUNT);
+        uint256 before = address(this).balance;
         escrow.executeForcedWithdraw();
+        require(address(this).balance == before + TOTAL / 2 - AMOUNT);
         (uint256 soft,,) = escrow.softWithdrawals(address(this));
         require(soft == 0 && escrow.forcedWithdrawRequestedAt(address(this)) == 0);
-        require(escrow.totalPayerEscrow() == 0 && address(escrow).balance == 0);
+        require(escrow.totalPayerEscrow() == 0 && escrow.epochRemaining(1) == AMOUNT);
+        uint256 publisherBefore = ALICE.balance;
+        escrow.claim(1, ALICE, AMOUNT, new bytes32[](0));
+        require(ALICE.balance == publisherBefore + AMOUNT && address(escrow).balance == 0);
     }
 
     receive() external payable {}

@@ -46,7 +46,7 @@ AI platforms crawl far more pages than they refer readers back to, leading publi
 | `F_validity` & ledger finalization (§4 Fig. 3) | `payments-commonware::approval::check_close` | **SIMPLIFY** — synchronous `check_close` against durable prior checkpoint before `closeEpoch` |
 | Setup & `Deposit` queue (§§3–4) | Benchmark keys (`OPERATOR_SEED = u64::MAX`) | **SIMPLIFY** — injected non-benchmark testnet keys + funded escrow pool (`deposit()`) |
 | Pipelined two-epoch sends (§§3–4) | Two-signature primitive only | **CUT** — use `idempotency_key` + durable journal replay |
-| `ForcedWithdraw` / `SoftWithdraw` (§§3–4) | None | **CUT** — publisher Merkle pull-claims demonstrate settlement |
+| `ForcedWithdraw` / `SoftWithdraw` (§§3–4) | Per-payer escrow, cooperative withdrawal claims, and delayed forced exits | **SHIPPED in Milestone 4** |
 | `MTOpen`, `Challenge`, `Fault` halt (§§2–4) | None | **CUT** (Milestone 3 stretch) — export close manifest + HashScan link |
 | Extensions (provisional spend, succinct proofs, §4.1) | Local `SpendRule` only | **CUT** — prepaid budgets only |
 
