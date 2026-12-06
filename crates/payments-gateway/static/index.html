@@ -489,6 +489,7 @@ const txs=s.stats.closedEpochs, mockClose=s.settlement_mode==='mock', committee=
 $('epoch-crawls').textContent=fmt(s.stats.epochCrawls);$('epoch-crawls-label').textContent='payment'+(s.stats.epochCrawls===1?'':'s')+' waiting in batch '+s.epoch;
 $('accrued').textContent=units(s.stats.epochAccruedTinybars);
 $('close-note').textContent='One '+(mockClose?'simulated ':hedera?'Hedera ':'')+'transaction commits the whole batch'+(committee?' after 2 of 3 validators sign it.':'.');
+if(s.auto_close_secs)$('close-note').append(' Batches with payments close automatically every '+(s.auto_close_secs%60?s.auto_close_secs+' seconds':s.auto_close_secs===60?'minute':s.auto_close_secs/60+' minutes')+', and publishers are then paid.');
 const last=s.history.at(-1), summary=$('compression');
 if(txs){summary.replaceChildren('So far: '+fmt(s.stats.settledCrawls)+' payments settled in '+fmt(txs)+(mockClose?' simulated':hedera?' Hedera':'')+' transaction'+(txs===1?'':'s')+'.');if(last)summary.append(' Latest: batch '+last.epoch+', ',evidenceNode(s,'transaction',last.txHash,{short:true}))}
 else summary.textContent='No batch has settled yet.';

@@ -909,3 +909,4 @@ owner-authorized operator increment.
 - Receipts rows show amount, epoch and status. Publisher and settlement labels use plain wording; withdrawals show HBAR instead of `tb`; per-row Claim buttons in Settlement were removed (claim from Publishers or "Pay all claims"); withdrawals and omission challenges are under a collapsed Advanced section.
 - Commands: `node --test scripts/dashboard.test.mjs` (7 pass); `cargo test -p payments-gateway`. Rendered against live `/api/state` through a local proxy; two public crawls (10 tinybars each) were made on the live Testnet gateway to check the inline result.
 - Risk: close and claim buttons were checked only for the locked state, not exercised with a token.
+- Step 3 also states the automatic close interval when `/api/state` reports `auto_close_secs` (added by the timed auto-close increment); without that field the text is unchanged.
