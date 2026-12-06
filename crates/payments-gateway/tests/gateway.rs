@@ -2205,9 +2205,9 @@ async fn anvil_publish_and_claim() {
     );
     restarted.recover().await.unwrap();
     assert_eq!(restarted.state()["phase"], "SUBMITTED");
-    assert_eq!(restarted.state()["epoch"], 3);
+    assert_eq!(restarted.state()["epoch"], 4);
     assert_eq!(restarted.state()["escrow_halted"], true);
-    assert!(settlement.query_epoch_root(3).await.unwrap().is_none());
+    assert!(settlement.query_epoch_root(4).await.unwrap().is_none());
 }
 
 async fn anvil_control(
