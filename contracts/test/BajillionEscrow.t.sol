@@ -8,6 +8,7 @@ interface Vm {
     function chainId(uint256 newChainId) external;
     function deal(address account, uint256 balance) external;
     function expectRevert(bytes4 selector) external;
+    function expectRevert(bytes calldata revertData) external;
     function prank(address sender) external;
     function prank(address sender, address origin) external;
     function setNonce(address account, uint64 nonce) external;
@@ -299,6 +300,51 @@ contract BajillionEscrowTest {
         uint256 publisherBefore = ALICE.balance;
         escrow.claim(1, ALICE, AMOUNT, new bytes32[](0));
         require(ALICE.balance == publisherBefore + AMOUNT && address(escrow).balance == 0);
+    }
+
+    function testForcedExitBeforeCloseStillAllowsEpochAndLaterEpochsToClose() public {
+        escrow.deposit{value: 10_000}();
+        escrow.depositFor{value: 20_000}(BOB);
+        escrow.requestSoftWithdraw(100);
+        escrow.requestForcedWithdraw();
+        vm.warp(block.timestamp + 60);
+        escrow.executeForcedWithdraw();
+        require(escrow.forcedExitCompleted(address(this)));
+        escrow.depositFor{value: 1}(address(this));
+
+        BajillionEscrow.CloseDeltas memory deltas;
+        deltas.payers = new address[](2);
+        deltas.payers[0] = address(this);
+        deltas.payers[1] = BOB;
+        deltas.debits = new uint256[](2);
+        deltas.debits[0] = AMOUNT;
+        deltas.debits[1] = SECOND;
+        deltas.withdrawPayers = new address[](1);
+        deltas.withdrawPayers[0] = address(this);
+        deltas.withdrawAmounts = new uint256[](1);
+        deltas.withdrawAmounts[0] = 100;
+        uint256 payout = AMOUNT + SECOND;
+        bytes32 root = _leaf(ALICE, payout);
+        vm.deal(OPERATOR, AMOUNT);
+        vm.expectRevert(abi.encodeWithSelector(BajillionEscrow.InvalidShortfallValue.selector, AMOUNT - 1, 0));
+        vm.prank(OPERATOR);
+        escrow.closeEpoch(1, root, MATRIX, payout, deltas, "");
+        vm.prank(OPERATOR);
+        escrow.closeEpoch{value: AMOUNT - 1}(1, root, MATRIX, payout, deltas, "");
+        require(!escrow.forcedExitCompleted(address(this)) && escrow.payerEscrow(BOB) == 20_000 - SECOND);
+        require(escrow.claimableWithdrawals(address(this)) == 0);
+        uint256 before = ALICE.balance;
+        escrow.claim(1, ALICE, payout, new bytes32[](0));
+        require(ALICE.balance == before + payout && address(escrow).balance == 20_000 - SECOND);
+
+        vm.expectRevert(BajillionEscrow.InsufficientEscrow.selector);
+        vm.prank(OPERATOR);
+        escrow.closeEpoch{value: 1}(2, root, MATRIX, 1, _debit(1), "");
+        BajillionEscrow.CloseDeltas memory next = _debit(SECOND);
+        next.payers[0] = BOB;
+        vm.prank(OPERATOR);
+        escrow.closeEpoch(2, root, MATRIX, SECOND, next, "");
+        require(escrow.lastEpoch() == 2 && escrow.epochRemaining(2) == SECOND);
     }
 
     receive() external payable {}

@@ -1161,11 +1161,9 @@ async fn deploy(
     panic!("{contract} deployment receipt not available: {hash}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn anvil_publish_and_claim() {
-    let temp = tempfile::tempdir().unwrap();
-    let out = temp.path().join("out");
-    let cache = temp.path().join("cache");
+async fn start_anvil(temp: &Path) -> (Anvil, Client, String, std::path::PathBuf) {
+    let out = temp.join("out");
+    let cache = temp.join("cache");
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
     let forge = Command::new("forge")
         .current_dir(&contracts)
@@ -1184,7 +1182,7 @@ async fn anvil_publish_and_claim() {
     let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = bind.local_addr().unwrap().port().to_string();
     drop(bind);
-    let _anvil = Anvil(
+    let anvil = Anvil(
         Command::new("anvil")
             .args(["--host", "127.0.0.1", "--port", &port])
             .stdout(Stdio::null())
@@ -1213,6 +1211,142 @@ async fn anvil_publish_and_claim() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(started, "anvil did not start");
+    (anvil, client, url, out)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_forced_exit_does_not_block_later_epochs() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_anvil, client, url, out) = start_anvil(temp.path()).await;
+    let accounts = rpc(&client, &url, "eth_accounts", json!([])).await;
+    let deployer = accounts[0].as_str().unwrap();
+    let mut registry = registry();
+    let other = PrivateKey::from_seed(90);
+    let other_payer = parse_hex(accounts[1].as_str().unwrap()).unwrap();
+    registry.agents.insert(
+        "other".into(),
+        Agent {
+            name: "Other payer".into(),
+            public_key: key_bytes(&other.public_key()),
+            payer_address: other_payer,
+            budget_tinybars: 10_000,
+        },
+    );
+    let signing_key = TEST_PAYER_KEY;
+    let verifier = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "OperatorVerifier",
+        &format!("{:0>64}", hex::encode(payer_address())),
+    )
+    .await;
+    let escrow = deploy(
+        &client,
+        &url,
+        deployer,
+        &out,
+        "BajillionEscrow",
+        &format!("{:0>64}{:064x}", hex::encode(verifier), 60),
+    )
+    .await;
+    rpc(
+        &client,
+        &url,
+        "anvil_setBalance",
+        json!([display_hex(&payer_address()), "0x21e19e0c9bab2400000"]),
+    )
+    .await;
+    let settlement = Arc::new(
+        EvmMerkleSettlement::connect(url.clone(), NetworkInfo::new(31337, escrow), signing_key)
+            .await
+            .unwrap(),
+    );
+    settlement.deposit_for(payer_address(), 100).await.unwrap();
+    settlement.deposit_for(other_payer, 100).await.unwrap();
+    let c = Coordinator::open(
+        &temp.path().join("forced-exit.jsonl"),
+        registry,
+        operator(),
+        NAMESPACE,
+        settlement.clone(),
+        Arc::new(NoopAuditSink),
+    )
+    .unwrap();
+    let (origin, app) = serve_with_agents(
+        c,
+        BTreeMap::from([("agent".into(), agent()), ("other".into(), other)]),
+        None,
+    )
+    .await;
+    let post = |path: &str| {
+        client
+            .post(format!("{origin}{path}"))
+            .header("X-Bajillion-Control", "1")
+    };
+    let crawl = |agent: &str| {
+        post("/api/crawl").json(&json!({"agentId":agent,"publisherId":"city-desk","page":"today"}))
+    };
+    for agent in ["agent", "other"] {
+        let trace: Value = crawl(agent)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trace["receiptVerified"], true);
+    }
+    settlement.request_forced_withdraw().await.unwrap();
+    rpc(&client, &url, "evm_increaseTime", json!([60])).await;
+    rpc(&client, &url, "evm_mine", json!([])).await;
+    settlement.execute_forced_withdraw().await.unwrap();
+    assert_eq!(
+        settlement
+            .payer_escrow(payer_address())
+            .await
+            .unwrap()
+            .unwrap()
+            .balance,
+        0
+    );
+    for epoch in [1, 2] {
+        if epoch == 2 {
+            let trace: Value = crawl("other")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(trace["receiptVerified"], true);
+        }
+        let closed: Value = post("/api/epochs/close")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(closed["status"], "ROOT_COMMITTED");
+        assert_eq!(closed["epoch"], epoch);
+        let published = settlement.query_epoch_root(epoch).await.unwrap().unwrap();
+        assert_eq!(published.total_payout, if epoch == 1 { 20 } else { 10 });
+    }
+    app.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anvil_publish_and_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_anvil, client, url, out) = start_anvil(temp.path()).await;
     let accounts = rpc(&client, &url, "eth_accounts", json!([])).await;
     let deployer = accounts[0].as_str().unwrap();
     let signing_key = rand::random::<[u8; 32]>();

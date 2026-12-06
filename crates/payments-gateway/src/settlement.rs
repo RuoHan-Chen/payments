@@ -382,6 +382,28 @@ impl EvmMerkleSettlement {
         .await
     }
 
+    async fn forced_exit_shortfall(&self, debits: &[(Address, u64)]) -> Result<u128> {
+        let mut shortfall = 0u128;
+        for &(payer, debit) in debits {
+            let args = [address_word(payer)];
+            let balance = quantity(&self.call(calldata("payerEscrow(address)", &args)).await?)?;
+            if let Some(missing) = u128::from(debit).checked_sub(balance).filter(|&n| n > 0) {
+                let result = self
+                    .rpc_with_legacy_fallback(
+                        "eth_call",
+                        json!([{"to":display_hex(&self.info.escrow),"data":display_hex(&calldata("forcedExitCompleted(address)", &args))}, "latest"]),
+                        true,
+                    )
+                    .await?;
+                if result == "0x" || hash(&result)? != word(1) {
+                    return Err(Error::Settlement("close debit exceeds payer escrow".into()));
+                }
+                shortfall += missing;
+            }
+        }
+        Ok(shortfall)
+    }
+
     async fn send(&self, data: Vec<u8>, value: u128) -> Result<String> {
         let _guard = self.send_lock.lock().await;
         let from = display_hex(&self.sender);
@@ -493,7 +515,14 @@ impl SettlementAdapter for EvmMerkleSettlement {
         data.extend(word(verifier_proof.len() as u64));
         data.extend(verifier_proof);
         data.resize(data.len() + (32 - verifier_proof.len() % 32) % 32, 0);
-        self.send(data, 0).await
+        let value = self
+            .forced_exit_shortfall(&manifest.payer_debits)
+            .await?
+            .checked_mul(u128::from(self.info.rpc_value_multiplier))
+            .ok_or(Error::Invalid(
+                "forced-exit shortfall exceeds RPC value range",
+            ))?;
+        self.send(data, value).await
     }
 
     async fn claim_payout(&self, epoch: u64, p: &Payout) -> Result<String> {
