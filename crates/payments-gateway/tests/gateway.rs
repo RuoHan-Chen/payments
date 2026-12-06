@@ -1553,12 +1553,12 @@ async fn check_anvil_forced_exit(token_mode: bool, watch: bool) {
         .await;
         rpc(&client, &url, "evm_increaseTime", json!([60])).await;
         rpc(&client, &url, "evm_mine", json!([])).await;
-        let url = format!("{origin}/crawl/city-desk/today");
-        let quote = client.get(&url).send().await.unwrap();
+        let crawl_url = format!("{origin}/crawl/city-desk/today");
+        let quote = client.get(&crawl_url).send().await.unwrap();
         let quote: Challenge =
             x402::decode(quote.headers()[x402::REQUIRED].to_str().unwrap()).unwrap();
         let rejected = client
-            .get(url)
+            .get(crawl_url)
             .header(
                 x402::SIGNATURE,
                 x402::encode(&auth(quote.accepts[0].clone(), "pre-aged-exit")).unwrap(),
