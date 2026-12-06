@@ -900,3 +900,12 @@ owner-authorized operator increment.
 - Result (`docs/evidence/operator/e6-prior-comparison.md`): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06× PR #18; 4 lanes + 2 validators 58,562/s = 1.70×). Repeated pairs not shown (deferred validation 54,960/s < PR #18 61,920/s). p99 not tested (metrics differ).
 - Risks: separate, unpaired runs with different trace sizes, spend rules and thread counts.
 - Recommended next increment: E7 (safety dial), after the owner's go-ahead.
+
+## Timed auto-close and auto-claim (gateway)
+
+- Scope: `payments-gateway` only (`coordinator.rs`, `http.rs`, `main.rs`, `tests/gateway.rs`, README). No contract, engine, benchmark or UI change. Not deployed.
+- `BAJILLION_AUTO_CLOSE_SECS` (optional, minimum 10) starts a timer. On each tick the gateway takes the admission fence, closes the open epoch if it has payments (an empty epoch is skipped and keeps its number), then batch-claims every committed epoch that still has unpaid publisher payouts. Unset keeps closes and claims manual. A halted escrow is skipped. `/api/state` reports `auto_close_secs`.
+- Commands: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`. New test `auto_settle_closes_and_claims_paid_epochs_and_skips_empty_ones` uses the mock settlement adapter.
+- Not verified: the timer against Hedera Testnet. Only the mock adapter was exercised.
+- Risks: each non-empty interval costs the operator wallet one close and one claim transaction. A close or claim that keeps failing is retried every interval and is only logged. On first start it also claims any older committed epoch with unpaid payouts.
+- Recommended next: set `BAJILLION_AUTO_CLOSE_SECS=60` on Railway after merge and confirm one timed close and claim on HashScan.

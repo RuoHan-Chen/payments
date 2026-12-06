@@ -49,6 +49,7 @@ pub struct App {
     control_token: Option<[u8; 32]>,
     crawl_limits: Arc<CrawlLimits>,
     trust_crawl_proxy: bool,
+    auto_close: Option<Duration>,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
     upstreams: Option<Arc<crate::proxy::Upstreams>>,
@@ -102,6 +103,7 @@ impl App {
             control_token: None,
             crawl_limits: Arc::new(CrawlLimits::new(20_000)),
             trust_crawl_proxy: false,
+            auto_close: None,
             sim: Arc::new(Simulator {
                 keys,
                 agent_locks,
@@ -122,6 +124,24 @@ impl App {
                 eprintln!("forced-exit watcher: {error}");
             }
         }
+    }
+
+    /// Settles on a timer so accepted payments do not wait for a manual close.
+    pub async fn auto_settle(&self, interval: Duration) {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if let Err(error) = self.settle_due().await {
+                eprintln!("auto-settle: {error}");
+            }
+        }
+    }
+
+    pub async fn settle_due(&self) -> Result<()> {
+        let _fence = self.admissions.write().await;
+        self.coordinator.lock().await.settle_due().await
     }
 
     async fn check_forced_exits(&self) -> Result<()> {
@@ -217,6 +237,11 @@ impl App {
 
     pub fn with_public_crawl_spend_cap(mut self, cap: u64) -> Self {
         self.crawl_limits = Arc::new(CrawlLimits::new(cap));
+        self
+    }
+
+    pub fn with_auto_close(mut self, interval: Duration) -> Self {
+        self.auto_close = Some(interval);
         self
     }
 
@@ -646,6 +671,7 @@ async fn state(State(app): State<App>) -> impl IntoResponse {
     }
     let mut state = app.coordinator.lock().await.state();
     state["control_token_required"] = json!(app.control_token.is_some());
+    state["auto_close_secs"] = json!(app.auto_close.map(|interval| interval.as_secs()));
     if let Some(publishers) = state["publishers"].as_array_mut() {
         for publisher in publishers {
             let proxy = publisher["id"].as_str().is_some_and(|id| {
