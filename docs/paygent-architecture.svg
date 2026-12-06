@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="653" viewBox="0 150 1600 653" role="img" aria-labelledby="title description">
+  <title id="title">Paygent architecture: pay per page off-chain, settle the batch on Hedera</title>
+  <desc id="description">An AI crawler deposits HBAR into an escrow contract on Hedera once. For each page it gets an HTTP 402 price quote from the Paygent x402 gateway, retries with a signed payment, and receives the page and a signed receipt without an on-chain transaction. The clearing operator records each payment. Once per batch, three validators re-check the batch and two of them sign, the escrow contract closes the epoch in one transaction, and the publisher claims its payout with a Merkle proof.</desc>
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text {font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#0F172A}
+      .eyebrow {font-size:14px;font-weight:700;letter-spacing:1.4px;fill:#2563EB}
+      .headline {font-size:44px;font-weight:720;letter-spacing:-1.6px}
+      .intro {font-size:19px;fill:#475569}
+      .zone {font-size:13px;font-weight:700;letter-spacing:1.2px}
+      .zone-blue {fill:#1D4ED8}
+      .zone-green {fill:#047857}
+      .zone-note {font-size:14px;fill:#475569}
+      .actor {font-size:21px;font-weight:700;letter-spacing:-.4px}
+      .part {font-size:17px;font-weight:700;letter-spacing:-.3px}
+      .note {font-size:14px;fill:#475569}
+      .flow {font-size:15px;font-weight:600}
+      .flow-blue {fill:#1D4ED8}
+      .flow-green {fill:#047857}
+      .sub {font-size:13px;fill:#64748B}
+      .code {font:600 14px ui-monospace,SFMono-Regular,Consolas,monospace}
+      .num {font-size:13px;font-weight:700;fill:#FFFFFF;text-anchor:middle}
+      .stat {font-size:34px;font-weight:720;letter-spacing:-1px}
+      .stat-label {font-size:15px;font-weight:600}
+      .box {fill:#FFFFFF;stroke:#CBD5E1;stroke-width:1.2}
+      .off {fill:none;stroke:#2563EB;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow-blue)}
+      .on {fill:none;stroke:#059669;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow-green)}
+    </style>
+  </defs>
+
+  <rect y="150" width="1600" height="653" fill="#FFFFFF"/>
+
+
+  <!-- Off-chain zone -->
+  <rect x="30" y="165" width="1540" height="272" rx="18" fill="#F5F9FF" stroke="#DBEAFE"/>
+  <text x="60" y="198" class="zone zone-blue">OFF-CHAIN · HAPPENS ON EVERY PAGE</text>
+
+  <!-- On-chain zone -->
+  <rect x="30" y="585" width="1540" height="203" rx="18" fill="#F1FBF6" stroke="#CDEFDD"/>
+  <text x="60" y="772" class="zone zone-green">ON-CHAIN · HEDERA TESTNET · HAPPENS ONCE PER BATCH</text>
+
+  <!-- AI crawler -->
+  <rect x="60" y="225" width="240" height="190" rx="14" class="box"/>
+  <text x="84" y="266" class="actor">AI crawler</text>
+  <text x="84" y="296" class="note">Wants a publisher's page.</text>
+  <text x="84" y="318" class="note">Signs a small payment for</text>
+  <text x="84" y="340" class="note">each page it reads.</text>
+  <rect x="84" y="364" width="118" height="28" rx="14" fill="#EFF6FF"/>
+  <text x="143" y="383" text-anchor="middle" class="sub" style="fill:#1D4ED8;font-weight:600">Pays in HBAR</text>
+
+  <!-- Paygent -->
+  <rect x="500" y="225" width="600" height="190" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+  <text x="524" y="262" class="actor">Paygent</text>
+  <rect x="524" y="282" width="256" height="112" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="544" y="314" class="part">x402 gateway</text>
+  <text x="544" y="341" class="note">Quotes a price with HTTP 402</text>
+  <text x="544" y="363" class="note">Checks the signed payment</text>
+  <path d="M780 338 H818" class="off"/>
+  <rect x="820" y="282" width="256" height="112" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="840" y="314" class="part">Clearing operator</text>
+  <text x="840" y="341" class="note">Books it in 1 of 4 lanes</text>
+  <text x="840" y="363" class="note">Saves to disk, signs a receipt</text>
+
+  <!-- Publisher -->
+  <rect x="1300" y="225" width="240" height="190" rx="14" class="box"/>
+  <text x="1324" y="266" class="actor">Publisher</text>
+  <text x="1324" y="296" class="note">Owns the content.</text>
+  <text x="1324" y="318" class="note">Earns per page and is paid</text>
+  <text x="1324" y="340" class="note">out from the escrow.</text>
+  <rect x="1324" y="364" width="136" height="28" rx="14" fill="#ECFDF5"/>
+  <text x="1392" y="383" text-anchor="middle" class="sub" style="fill:#047857;font-weight:600">Receives HBAR</text>
+
+  <!-- Step 2: request and quote -->
+  <circle cx="322" cy="246" r="11" fill="#2563EB"/><text x="322" y="250.5" class="num">2</text>
+  <text x="342" y="251" class="flow flow-blue">Request page</text>
+  <path d="M302 262 H496" class="off"/>
+  <text x="342" y="289" class="flow flow-blue">402 + price quote</text>
+  <path d="M498 300 H304" class="off"/>
+
+  <!-- Step 3: pay and receive -->
+  <circle cx="322" cy="336" r="11" fill="#2563EB"/><text x="322" y="340.5" class="num">3</text>
+  <text x="342" y="341" class="flow flow-blue">Signed payment</text>
+  <path d="M302 352 H496" class="off"/>
+  <text x="342" y="379" class="flow flow-blue">Page + receipt</text>
+  <path d="M498 390 H304" class="off"/>
+
+  <!-- Paid page fetch -->
+  <text x="1200" y="305" text-anchor="middle" class="flow flow-blue">Fetch paid page</text>
+  <path d="M1102 320 H1296" class="off"/>
+
+  <!-- Step 4: validators and close -->
+  <path d="M800 417 V453" class="off"/>
+  <rect x="540" y="457" width="520" height="72" rx="12" class="box"/>
+  <circle cx="570" cy="483" r="11" fill="#059669"/><text x="570" y="487.5" class="num">4</text>
+  <text x="590" y="488" class="part">3 validators, 2 must sign</text>
+  <text x="590" y="512" class="note">Once per batch, each re-checks the payments before signing</text>
+  <path d="M800 531 V641" class="on"/>
+    <text x="820" y="563" class="flow flow-green"><tspan class="code" style="fill:#047857">closeEpoch()</tspan> · 1 transaction for the whole batch</text>
+
+  <!-- Escrow contract -->
+  <rect x="500" y="645" width="600" height="108" rx="14" fill="#FFFFFF" stroke="#059669" stroke-width="1.8"/>
+  <text x="524" y="678" class="part">Escrow contract <tspan class="code" style="fill:#047857">BajillionEscrow</tspan></text>
+  <rect x="524" y="694" width="172" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="610" y="719" text-anchor="middle" class="note">Crawler deposits</text>
+  <rect x="714" y="694" width="172" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="800" y="719" text-anchor="middle" class="note">Batch Merkle root</text>
+  <rect x="904" y="694" width="172" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="990" y="719" text-anchor="middle" class="note">Publisher payouts</text>
+
+  <!-- Step 1: deposit -->
+  <path d="M180 417 V714 H496" class="on"/>
+  <circle cx="212" cy="676" r="11" fill="#059669"/><text x="212" y="680.5" class="num">1</text>
+  <text x="232" y="681" class="flow flow-green">Deposit HBAR once</text>
+
+  <!-- Step 5: claim -->
+  <path d="M1102 714 H1420 V419" class="on"/>
+  <circle cx="1134" cy="676" r="11" fill="#059669"/><text x="1134" y="680.5" class="num">5</text>
+  <text x="1154" y="681" class="flow flow-green"><tspan class="code" style="fill:#047857">claim()</tspan> with Merkle proof</text>
+
+</svg>

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="663" viewBox="0 150 1600 663" role="img" aria-labelledby="title description">
+  <title id="title">Inside Paygent: approve every payment, clear every batch</title>
+  <desc id="description">Paygent has two paths. On every page, the x402 gateway quotes a price and reads the signed payment, the coordinator checks the quote, the batch and the crawler's deposit, and the engine verifies the signature, countersigns and saves the payment to disk in one of four lanes before a signed receipt is returned. Once per batch, the coordinator freezes the lanes, builds the batch and its Merkle root, publishes the data, collects two of three validator signatures, and closes the batch on Hedera in one transaction.</desc>
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1.5 1.5 8.5 5 1.5 8.5" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text {font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#0F172A}
+      .eyebrow {font-size:14px;font-weight:700;letter-spacing:1.4px;fill:#2563EB}
+      .headline {font-size:44px;font-weight:720;letter-spacing:-1.6px}
+      .intro {font-size:19px;fill:#475569}
+      .zone {font-size:13px;font-weight:700;letter-spacing:1.2px}
+      .zone-blue {fill:#1D4ED8}
+      .zone-green {fill:#047857}
+      .zone-note {font-size:14px;fill:#475569}
+      .actor {font-size:21px;font-weight:700;letter-spacing:-.4px}
+      .part {font-size:17px;font-weight:700;letter-spacing:-.3px}
+      .note {font-size:14px;fill:#475569}
+      .flow {font-size:15px;font-weight:600}
+      .flow-blue {fill:#1D4ED8}
+      .flow-green {fill:#047857}
+      .sub {font-size:13px;fill:#64748B}
+      .code {font:600 14px ui-monospace,SFMono-Regular,Consolas,monospace}
+      .num {font-size:13px;font-weight:700;fill:#FFFFFF;text-anchor:middle}
+      .stat {font-size:34px;font-weight:720;letter-spacing:-1px}
+      .stat-label {font-size:15px;font-weight:600}
+      .box {fill:#FFFFFF;stroke:#CBD5E1;stroke-width:1.2}
+      .off {fill:none;stroke:#2563EB;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow-blue)}
+      .on {fill:none;stroke:#059669;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow-green)}
+    </style>
+  </defs>
+
+  <rect y="150" width="1600" height="663" fill="#FFFFFF"/>
+
+  <rect x="30" y="165" width="1540" height="327" rx="18" fill="#F5F9FF" stroke="#DBEAFE"/>
+  <text x="60" y="198" class="zone zone-blue">APPROVE · ON EVERY PAGE · MILLISECONDS</text>
+
+  <rect x="30" y="560" width="1540" height="238" rx="18" fill="#F1FBF6" stroke="#CDEFDD"/>
+  <text x="60" y="780" class="zone zone-green">CLEAR · ONCE PER BATCH · SECONDS · RUN BY THE COORDINATOR</text>
+
+  <rect x="60" y="225" width="320" height="205" rx="14" class="box"/>
+  <circle cx="86" cy="256" r="11" fill="#2563EB"/><text x="86" y="260.5" class="num">1</text>
+  <text x="106" y="262" class="actor">x402 gateway</text>
+  <text x="84" y="292" class="sub">Speaks HTTP to the crawler</text>
+  <text x="84" y="326" class="note">Answers 402 with a signed price quote</text>
+  <text x="84" y="350" class="note">Reads the signed payment on retry</text>
+  <text x="84" y="374" class="note">Sends back the page and the receipt</text>
+  <path d="M382 328 H426" class="off"/>
+
+  <rect x="430" y="225" width="320" height="205" rx="14" class="box"/>
+  <circle cx="456" cy="256" r="11" fill="#2563EB"/><text x="456" y="260.5" class="num">2</text>
+  <text x="476" y="262" class="actor">Coordinator</text>
+  <text x="454" y="292" class="sub">Decides if the payment may proceed</text>
+  <text x="454" y="326" class="note">Quote is genuine, unexpired, unused</text>
+  <text x="454" y="350" class="note">This batch is still open</text>
+  <text x="454" y="374" class="note">Crawler's deposit covers the price</text>
+  <text x="454" y="398" class="note">Same request twice is charged once</text>
+  <path d="M752 328 H796" class="off"/>
+
+  <rect x="800" y="225" width="740" height="205" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+  <circle cx="826" cy="256" r="11" fill="#2563EB"/><text x="826" y="260.5" class="num">3</text>
+  <text x="846" y="262" class="actor">Engine</text>
+  <text x="824" y="292" class="sub">Approves the payment. Each crawler always uses the same lane.</text>
+  <text x="824" y="326" class="note">Verifies the crawler's signature</text>
+  <text x="824" y="350" class="note">Checks it extends the crawler's running total</text>
+  <text x="824" y="374" class="note">Countersigns with the operator key</text>
+  <text x="824" y="398" class="note">Saves it to disk before replying</text>
+  <rect x="1220" y="312" width="296" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/><text x="1234" y="328" class="sub" style="fill:#1D4ED8;font-weight:700">Lane 1</text><text x="1502" y="328" text-anchor="end" class="sub">own write-ahead log</text>
+  <rect x="1220" y="340" width="296" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/><text x="1234" y="356" class="sub" style="fill:#1D4ED8;font-weight:700">Lane 2</text><text x="1502" y="356" text-anchor="end" class="sub">own write-ahead log</text>
+  <rect x="1220" y="368" width="296" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/><text x="1234" y="384" class="sub" style="fill:#1D4ED8;font-weight:700">Lane 3</text><text x="1502" y="384" text-anchor="end" class="sub">own write-ahead log</text>
+  <rect x="1220" y="396" width="296" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/><text x="1234" y="412" class="sub" style="fill:#1D4ED8;font-weight:700">Lane 4</text><text x="1502" y="412" text-anchor="end" class="sub">own write-ahead log</text>
+
+  <path d="M1010 432 V456 H220 V436" class="off"/>
+  <text x="615" y="479" text-anchor="middle" class="flow flow-blue">Signed receipt returns with the page</text>
+
+  <path d="M1400 432 V526 H192 V604" class="on"/>
+  <text x="796" y="518" text-anchor="middle" class="flow flow-green">Every approved payment in the batch</text>
+  <rect x="60" y="608" width="264" height="140" rx="14" class="box"/>
+  <circle cx="86" cy="639" r="11" fill="#059669"/><text x="86" y="643.5" class="num">4</text>
+  <text x="106" y="645" class="part">Freeze the lanes</text>
+  <text x="84" y="684" class="note">No new payments in this batch</text>
+  <text x="84" y="708" class="note">Reads every crawler's total</text>
+  <path d="M326 678 H360" class="on"/>
+  <rect x="364" y="608" width="264" height="140" rx="14" class="box"/>
+  <circle cx="390" cy="639" r="11" fill="#059669"/><text x="390" y="643.5" class="num">5</text>
+  <text x="410" y="645" class="part">Build the batch</text>
+  <text x="388" y="684" class="note">Sums each publisher's earnings</text>
+  <text x="388" y="708" class="note">One Merkle root of all payouts</text>
+  <path d="M630 678 H664" class="on"/>
+  <rect x="668" y="608" width="264" height="140" rx="14" class="box"/>
+  <circle cx="694" cy="639" r="11" fill="#059669"/><text x="694" y="643.5" class="num">6</text>
+  <text x="714" y="645" class="part">Publish the data</text>
+  <text x="692" y="684" class="note">Saves the full batch publicly</text>
+  <text x="692" y="708" class="note">Anyone can fetch and check it</text>
+  <path d="M934 678 H968" class="on"/>
+  <rect x="972" y="608" width="264" height="140" rx="14" class="box"/>
+  <circle cx="998" cy="639" r="11" fill="#059669"/><text x="998" y="643.5" class="num">7</text>
+  <text x="1018" y="645" class="part">Validators sign</text>
+  <text x="996" y="684" class="note">All 3 re-check the batch</text>
+  <text x="996" y="708" class="note">2 signatures are enough</text>
+  <path d="M1238 678 H1272" class="on"/>
+  <rect x="1276" y="608" width="264" height="140" rx="14" stroke="#059669" stroke-width="1.8" fill="#FFFFFF"/>
+  <circle cx="1302" cy="639" r="11" fill="#059669"/><text x="1302" y="643.5" class="num">8</text>
+  <text x="1322" y="645" class="part">Close on Hedera</text>
+  <text x="1300" y="684" class="note">One closeEpoch() transaction</text>
+  <text x="1300" y="708" class="note">Publishers can now claim()</text>
+
+</svg>
