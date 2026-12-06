@@ -1,34 +1,57 @@
-# Paygent technical architecture
+# How Paygent works
 
-Paygent accepts signed x402 payments for individual page requests, clears them off-chain, and publishes one Hedera settlement root per non-empty epoch. A verified receipt proves approval, not settlement or publisher payout.
+**Pay per page. Settle in batches.** A crawler gets a page and a signed receipt without an on-chain transaction. Later, many payments share one Hedera settlement transaction. Publishers claim their payouts separately.
+
+[Download the presentation diagram](paygent-architecture.svg)
+
+## 1. System overview
 
 ```mermaid
 flowchart LR
-    Client["Crawler or Paygent browser"] -->|"Quote and signed retry"| Gateway["payments-gateway · x402 edge"]
-    Gateway -->|"Reserve payer funds and dispatch"| Engine["payments-engine · sender-owned lanes"]
-    Engine -->|"Sync accepted payment and receipt"| WAL[("Lane WALs")]
-    Engine -->|"Verified receipt"| Gateway
-    Gateway -->|"Fetch after approval"| Origin["Authorized publisher origin"]
-    Gateway -->|"Freeze and validate epoch"| Coordinator["Gateway coordinator"]
-    Coordinator -->|"Persist journal and close bundle"| DA[("Journal and DA storage")]
-    Coordinator -->|"Send close bundle"| Validators["3 validators · 2 signatures required"]
-    Validators -->|"Signed roots and debit allocation"| Coordinator
-    Coordinator -->|"closeEpoch"| Escrow["Hedera EVM escrow"]
-    Coordinator -.->|"Optional hash anchor"| HCS["Hedera Consensus Service"]
-    Publisher["Publisher or proof relayer"] -->|"Claim with Merkle proof"| Escrow
-    Publisher -->|"Read public close bundle"| DA
+    A["AI crawler"] --> B["x402 gateway"]
+    B --> C["4-lane engine + WAL"]
+    C --> D["2-of-3 validators"]
+    D --> E["Hedera escrow and publisher claim"]
 ```
 
-## Request and settlement lifecycle
+`payments-gateway` handles HTTP and coordinates settlement. `payments-engine` routes each payer to one of four default lanes, each with a write-ahead log (WAL). The validator and Hedera steps happen **once per batch**, not on every crawl.
 
-1. **Quote.** `GET /crawl/{publisher}/{page}` returns `402 Payment Required` and a `PAYMENT-REQUIRED` header. The quote binds the publisher, path and query, amount, and epoch. This is x402 v2 transport with Paygent's `bajillion-v1` binding, not a standard Hedera facilitator.
-2. **Approve.** The crawler signs its Commonware cumulative payment state and retries. The gateway checks payer funding and routes the sender to a durable lane. The lane syncs acceptance before the gateway returns the countersigned receipt and fetches the origin. Origin delivery and payment acceptance are separate: even an origin error can carry a valid receipt. The browser's public `POST /api/crawl` performs this handshake using a configured crawler; it spends that crawler's funded budget.
-3. **Settle.** An operator closes a non-empty epoch, or the forced-exit watcher can trigger a close to protect accrued spend. The coordinator freezes admissions, validates the close, persists its data availability (DA) bundle, and obtains the configured authorization. In committee mode it requires at least two of three ECDSA signatures. The Hedera close records the roots and allocates the funded debits and payouts.
-4. **Claim.** Any party with the Merkle proof can submit the publisher claim; the contract pays the bound publisher address. `GET /api/da/{epoch}` serves the close bundle, and `GET /api/state` distinguishes accrued, settled/unclaimed, and paid balances. An optional HCS anchor records the DA hash, not the full bundle.
+## 2. One paid crawl — no on-chain gas
 
-## Trust and operations
+```mermaid
+sequenceDiagram
+    participant C as AI crawler
+    participant G as x402 gateway
+    participant L as Engine lane
+    C->>G: GET /crawl/{publisher}/{page}
+    G-->>C: 402 Payment Required + quote
+    C->>G: Retry with signed payment map
+    G->>L: Check and append payment to WAL
+    L-->>G: Durable, countersigned receipt
+    G-->>C: 200 OK + content + receipt
+```
 
-- The gateway and engine run in one Rust process; validators can run in separate processes. The Railway launcher co-locates them on one service, so multiple signing keys do not imply independent hosting or administration. The escrow owner retains verifier and emergency powers.
-- Back up the journal, lane WALs, and DA together; restore them against the matching escrow checkpoint. A folder containing only the journal is not a complete restore.
-- Idle uptime and read-only health, balance, and claim checks pay no Hedera transaction fees. An empty close returns `SKIPPED_EMPTY` without calling `closeEpoch`. Fund operator or publisher transactions (non-empty closes, claims, withdrawals, deployments, and optional HCS submissions) separately from Railway compute and storage. Public crawls can consume configured payer balances over time, even though approval is off-chain.
-- See the [deployment and configuration guide](../README.md), [engine design](designs/bajillion-operator-engine.md), and [offline benchmark report](operator-report.md). The benchmark is not a measurement of live HTTP or Hedera throughput.
+The `PAYMENT-REQUIRED` quote binds the publisher, URL path and query, price, and epoch. The crawler retries with a signed Commonware payment map in `PAYMENT-SIGNATURE`. The gateway returns `PAYMENT-RESPONSE` after durable approval and fetches publisher content after accepting payment. **A receipt proves approval, not settlement or payout.** An upstream error can still carry a valid receipt.
+
+Approval takes milliseconds (illustratively ~5 ms; the gateway console shows measured latency). This is off-chain approval including the WAL sync, not end-to-end publisher delivery or Hedera confirmation.
+
+## 3. Batch settlement and publisher payout
+
+```mermaid
+flowchart LR
+    A["N approved crawls"] --> B["Freeze epoch + build DA bundle"]
+    B --> C["2-of-3 ECDSA quorum"]
+    C --> D["One Hedera Testnet closeEpoch transaction"]
+    D --> E["Submit Merkle claim"]
+    E --> F["HBAR to publisher"]
+```
+
+The coordinator freezes a non-empty epoch and saves its data availability (DA) bundle. In committee mode, at least two `payments-validator` instances authorize the close. `BajillionEscrow.closeEpoch()` records the roots and allocates payouts. Anyone can submit `claim()` with the Merkle proof; the contract pays the publisher’s bound address. The claim is a **separate** transaction. Empty epochs send no close transaction.
+
+The public bundle is available at `/api/da/{epoch}` or `/api/da/by-hash/{hash}`. Optional Hedera Consensus Service anchoring records the DA hash, not the bundle itself.
+
+## What the diagrams leave out
+
+- **Deployment and trust.** The gateway and engine share a process. The Railway launcher can run three validator processes on one service; separate signing keys do not imply independent administration. The escrow owner retains verifier and emergency powers.
+- **Performance.** The [offline four-lane benchmark](operator-report.md) measured **72,976 engine approvals/s** on an in-memory finite trace on a shared Linux VM with 8 logical CPUs. That is not live HTTP or Hedera throughput. On-chain close and claim latency are separate from payment approval.
+- **Operations.** Back up the journal, lane WALs, and DA together against the matching escrow checkpoint. Public built-in crawls use funded payer balances. Idle reads pay no gas; non-empty closes, claims, withdrawals, and optional HCS submissions incur network fees. See the [deployment guide](../README.md).
