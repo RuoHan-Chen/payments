@@ -41,7 +41,19 @@ button.primary{background:var(--accent);color:#fff;box-shadow:0 1px 1px rgba(0,0
 button.action{border-radius:7px}
 button:disabled{opacity:.5;cursor:not-allowed}
 button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--link);outline-offset:2px}
-input{width:130px}label{color:var(--muted)}#control-access{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+input{width:130px}label{color:var(--muted)}
+#control-access{margin:0 0 4px;font-size:13px}#control-access summary{color:var(--link)}#control-access summary .badge{margin-left:6px}#control-access p{margin:8px 0;max-width:70ch}#control-access label{display:flex;gap:8px;align-items:center}#control-token{width:220px}
+.net{margin-top:8px}.net summary{font-size:13px;color:var(--muted)}.net .status{margin-top:8px}
+.flow{list-style:none;margin:20px 0 0;padding:0}
+.step{position:relative;display:grid;grid-template-columns:36px minmax(0,1fr);gap:0 16px;padding-bottom:16px}
+.step::before{content:"";position:absolute;left:17px;top:40px;bottom:4px;width:2px;background:var(--track)}.step:last-child::before{display:none}
+.step-num{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-weight:600;color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px #bfdbfe}
+.step .panel{margin-top:0}.step-note{margin:-4px 0 12px;max-width:75ch}.step-result{margin-top:12px;font-size:13.5px}
+.figures{display:flex;flex-wrap:wrap;gap:12px 40px;margin:4px 0 12px}.figures strong{display:block;color:#0369a1;font:650 22px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}.figures small{display:block}
+.result{margin-top:14px;padding:12px 14px;border-radius:8px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--border);display:grid;gap:6px;font-size:13.5px}.result strong{color:var(--heading)}
+.bulk{margin-top:12px}.bulk summary,.http summary{font-size:13px}
+.advanced>summary{font-size:16px;font-weight:600;color:var(--heading)}.advanced h3{margin:20px 0 8px;font-size:15px}.advanced p{margin-bottom:10px}
+.row-meta{color:var(--muted);margin-left:10px;white-space:nowrap}.trace-row summary .badge{margin-left:8px;vertical-align:1px}
 .controls{padding:2px 0}
 .notice{min-height:21px;margin:12px 0;font-size:13px;color:var(--ok)}.notice.error{color:var(--err)}
 .scroll{overflow:auto}
@@ -72,7 +84,7 @@ pre{max-height:260px;overflow:auto;background:var(--subtle);border:1px solid var
 #receipt-query{width:min(240px,100%)}kbd{color:var(--muted);white-space:nowrap}
 #simulate-challenge{margin-top:4px}
 @media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi:nth-child(3){padding-left:0;border-left:0}.kpi:nth-child(n+3){border-top:1px solid var(--border)}.split{grid-template-columns:1fr}.split>.panel:first-child{border-bottom:1px solid var(--border)}.pipeline{grid-template-columns:1fr;gap:0}.stage{border-top:0;border-left:2px solid var(--track);padding:0 0 16px 18px}.stage.done{border-left-color:var(--ok)}.stage::before{top:0;left:-6px}}
-@media(max-width:520px){main{padding:24px 16px 64px}.topbar{padding:0 16px}.brand span{display:none}.kpis{grid-template-columns:1fr}.kpi,.kpi+.kpi{padding:16px 0;border-left:0}.kpi+.kpi{border-top:1px solid var(--border)}.kpi strong{font-size:20px}.measure{grid-template-columns:1fr auto}.measure .track{grid-column:1/-1;grid-row:2}}
+@media(max-width:520px){.step{grid-template-columns:1fr}.step::before,.step-num{display:none}main{padding:24px 16px 64px}.topbar{padding:0 16px}.brand span{display:none}.kpis{grid-template-columns:1fr}.kpi,.kpi+.kpi{padding:16px 0;border-left:0}.kpi+.kpi{border-top:1px solid var(--border)}.kpi strong{font-size:20px}.measure{grid-template-columns:1fr auto}.measure .track{grid-column:1/-1;grid-row:2}}
 @media(prefers-reduced-motion:reduce){.fill{transition:none}}
 </style>
 </head>
@@ -90,48 +102,87 @@ pre{max-height:260px;overflow:auto;background:var(--subtle);border:1px solid var
 <main>
   <header class="page-head">
     <h1 id="page-title">Console</h1>
-    <p class="subtitle" id="page-sub">Agents pay per page over x402 and payments settle in batches.</p>
+    <p class="subtitle" id="page-sub">Follow a payment from crawl to publisher payout in four steps.</p>
     <div class="status">
-      <span class="badge positive" id="network">Connecting…</span><span class="badge" id="escrow"></span>
-      <span class="badge" id="balance">Escrow pool —</span><span class="badge" id="epoch">Epoch —</span>
-      <span class="badge" id="token-contract" hidden></span>
+      <span class="badge positive" id="network">Connecting…</span><span class="badge" id="epoch">Batch —</span>
       <span class="badge" id="latest-close" hidden></span>
-      <span class="badge" id="hcs" hidden></span>
-      <span class="badge" id="verifier">Trusted operator</span>
-      <span class="badge" id="engine" hidden></span>
     </div>
+    <details class="net">
+      <summary>Contracts and validators</summary>
+      <div class="status">
+        <span class="badge" id="escrow"></span><span class="badge" id="balance">Escrow pool —</span>
+        <span class="badge" id="token-contract" hidden></span>
+        <span class="badge" id="hcs" hidden></span>
+        <span class="badge" id="verifier">Trusted operator</span>
+        <span class="badge" id="engine" hidden></span>
+      </div>
+    </details>
   </header>
   <p class="notice" id="notice" role="status" aria-live="polite"></p>
-  <label id="control-access" hidden>Operator control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
+  <details id="control-access" hidden>
+    <summary>Operator access <span class="badge" id="lock-state">Locked</span></summary>
+    <p class="muted">Crawling a page is open to everyone. Closing a batch, paying claims, bulk crawls, withdrawals and challenges send Hedera transactions from the operator wallet, so they need the operator token.</p>
+    <label>Operator token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
+  </details>
   <div data-view="console">
-  <section class="kpis" aria-label="Key metrics">
-    <div class="kpi"><p class="label">Paid crawls</p><strong id="accepted">—</strong><small id="latency">No approvals yet</small></div>
-    <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Compared with one transaction per crawl</small></div>
-    <div class="kpi"><p class="label">Crawls this epoch</p><strong id="epoch-crawls">—</strong><small id="accrued">—</small></div>
-    <div class="kpi"><p class="label">Committed epochs</p><strong id="committed">—</strong><small>One close per settled batch</small></div>
-  </section>
-  <section class="panel" aria-labelledby="controls-heading">
-    <div class="section-top"><h2 id="controls-heading">Run a paid crawl</h2><a href="#receipts">View receipts</a></div>
-    <div class="split">
-      <form id="single" class="controls">
-        <select id="agent" aria-label="Agent" required></select><select id="publisher" aria-label="Publisher" required></select>
-        <input id="page" aria-label="Page slug" required value="article-1" maxlength="64" pattern="[A-Za-z0-9_\-]+">
-        <button class="action primary">Crawl one page</button>
-      </form>
-    </div>
-    <div id="inspection" hidden>
-      <div class="section-top"><h3>Interactive crawl inspector</h3><span class="badge positive" id="verified"></span></div>
-      <div id="steps"></div>
-    </div>
-  </section>
-  <section class="panel" aria-labelledby="operator-heading">
-    <div class="section-top"><h2 id="operator-heading">Operator actions</h2><button class="action" id="close">Close epoch</button></div>
-    <p class="muted">A single crawl needs no token. Batch crawls, closes, claims, withdrawals and challenge tools require operator access on hosted instances.</p>
-    <form id="swarm" class="controls">
-      <label for="count">Paid crawls</label><select id="count"><option>25</option><option selected>50</option><option>100</option></select>
-      <button class="action">Run crawler swarm</button>
-    </form>
-  </section>
+  <ol class="flow">
+    <li class="step"><span class="step-num" aria-hidden="true">1</span>
+      <section class="panel" aria-labelledby="controls-heading">
+        <div class="section-top"><h2 id="controls-heading">Crawl a page</h2><span class="badge">Open to everyone</span></div>
+        <p class="muted step-note">A crawler pays a publisher for one page. The payment is approved off-chain in milliseconds and nothing is sent to Hedera yet.</p>
+        <form id="single" class="controls">
+          <select id="agent" aria-label="Crawler" required></select><select id="publisher" aria-label="Publisher" required></select>
+          <input id="page" aria-label="Page slug" required value="article-1" maxlength="64" pattern="[A-Za-z0-9_\-]+">
+          <button class="action primary" data-public>Crawl one page</button>
+        </form>
+        <div id="inspection" hidden>
+          <div class="result">
+            <div><strong id="crawl-summary"></strong> <span class="badge positive" id="verified"></span></div>
+            <div id="crawl-receipt" class="muted"></div>
+            <div id="crawl-preview" class="muted"></div>
+            <a href="#receipts" id="crawl-trace">Trace this receipt</a>
+          </div>
+          <details class="http"><summary>Show the HTTP exchange</summary><div id="steps"></div></details>
+        </div>
+      </section>
+    </li>
+    <li class="step"><span class="step-num" aria-hidden="true">2</span>
+      <section class="panel" aria-labelledby="waiting-heading">
+        <div class="section-top"><h2 id="waiting-heading">Payments wait in the open batch</h2><a href="#receipts">View receipts</a></div>
+        <p class="muted step-note">Every approved payment has a signed receipt and is saved to disk. All of them settle together when the batch closes.</p>
+        <div class="figures">
+          <div><strong id="epoch-crawls">—</strong><small id="epoch-crawls-label">payments waiting</small></div>
+          <div><strong id="accrued">—</strong><small>owed to publishers in this batch</small></div>
+          <div><strong id="accepted">—</strong><small id="latency">No approvals yet</small></div>
+        </div>
+        <details class="bulk">
+          <summary>Add payments in bulk <span class="badge" data-lock-note hidden>Operator only</span></summary>
+          <form id="swarm" class="controls">
+            <label for="count">Paid crawls</label><select id="count"><option>25</option><option selected>50</option><option>100</option></select>
+            <button class="action">Run crawler swarm</button>
+          </form>
+        </details>
+      </section>
+    </li>
+    <li class="step"><span class="step-num" aria-hidden="true">3</span>
+      <section class="panel" aria-labelledby="operator-heading">
+        <div class="section-top"><h2 id="operator-heading">Settle the batch on Hedera</h2><span class="badge" data-lock-note hidden>Operator only</span></div>
+        <p class="muted step-note" id="close-note">One transaction commits the whole batch.</p>
+        <div class="controls"><button class="action" id="close">Close batch now</button><a href="#settlement">View settlement proofs</a></div>
+        <p id="compression" class="step-result"></p>
+      </section>
+    </li>
+    <li class="step"><span class="step-num" aria-hidden="true">4</span>
+      <section class="panel" aria-labelledby="paid-heading">
+        <div class="section-top"><h2 id="paid-heading">Publishers are paid</h2><a href="#publishers">View publisher ledger</a></div>
+        <p class="muted step-note">After a batch settles, each publisher's total is paid to its payout address with a Merkle proof.</p>
+        <div class="figures">
+          <div><strong id="pub-unclaimed">—</strong><small>settled, not yet claimed</small></div>
+          <div><strong id="pub-paid">—</strong><small>paid out</small></div>
+        </div>
+      </section>
+    </li>
+  </ol>
   </div>
   <div data-view="receipts" hidden>
   <section class="panel" aria-labelledby="trace-heading">
@@ -150,14 +201,15 @@ pre{max-height:260px;overflow:auto;background:var(--subtle);border:1px solid var
   <div data-view="publishers" hidden>
   <section class="panel" aria-labelledby="publishers-heading">
     <div class="section-top"><h2 id="publishers-heading">Publisher settlement ledger</h2></div>
-    <p class="muted ledger-note">Settled balances are per payout address. Claim the oldest unpaid epoch, or see all proofs and transactions in <a href="#settlement">Settlement</a>.</p>
+    <p class="muted ledger-note">Earnings in the open batch become claimable once that batch settles on Hedera. A claim is sent by the operator and pays the publisher's payout address. Proofs and transactions are in <a href="#settlement">Settlement</a>.</p>
     <div class="scroll" id="publisher-ledger"></div>
   </section>
   </div>
   <div data-view="settlement" hidden>
   <section class="panel claims" aria-labelledby="settlement-heading">
-    <div class="section-top"><h2 id="settlement-heading">Committed epochs</h2></div>
-    <div id="history" class="muted">No committed epochs yet.</div>
+    <div class="section-top"><h2 id="settlement-heading">Settled batches</h2></div>
+    <p class="muted ledger-note">An epoch is one batch of payments settled in a single Hedera transaction. The claim root is the Merkle root of what each publisher is owed, the matrix root commits to every crawler-to-publisher total, and the DA bundle is the published batch data anyone can recheck.</p>
+    <div id="history" class="muted">No batch has settled yet.</div>
   </section>
   <div class="split">
     <section class="panel" aria-labelledby="speed-heading">
@@ -173,28 +225,33 @@ pre{max-height:260px;overflow:auto;background:var(--subtle);border:1px solid var
     </section>
   </div>
   <section class="panel" aria-labelledby="lanes-heading">
-    <div class="section-top"><h2 id="lanes-heading">Sender lanes and WAL activity</h2><small>Payments admitted per lane, scaled to the busiest one</small></div>
+    <div class="section-top"><h2 id="lanes-heading">Engine lanes</h2><small>Each crawler is hashed to one lane, which approves its payments and saves them to its own log. A lane at 0 has no crawler assigned to it.</small></div>
     <div id="lane-chart" class="chart"></div>
   </section>
   <section class="panel">
     <h2>Engine benchmark</h2>
     <p class="muted">72,976 approvals/s and 58,562 payments/s through close, measured offline with payments-bench, not on this gateway. <a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">Read the report</a></p>
   </section>
-  <section class="panel" aria-labelledby="payer-heading">
-    <h2 id="payer-heading">Payer escrow and withdrawals</h2>
-    <p id="payer-note"></p>
-    <div class="scroll" id="payer-balances"></div>
-  </section>
-  <section class="panel" aria-labelledby="challenge-heading">
-    <h2 id="challenge-heading">Omission challenge</h2>
-    <button class="action" id="simulate-challenge">Simulate omission challenge</button>
-    <form id="attest-challenge" class="controls" hidden>
-      <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
-      <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
-      <button class="action">Collect challenge attestations</button>
-    </form>
-    <div id="challenge-report" hidden></div>
-  </section>
+  <details class="panel advanced">
+    <summary>Advanced: crawler withdrawals and omission challenges</summary>
+    <section aria-labelledby="payer-heading">
+      <h3 id="payer-heading">Crawler deposits and withdrawals</h3>
+      <p class="muted">Each crawler pays from its deposit in the escrow contract. A soft withdrawal is released at the next batch close. A forced exit does not need the operator and unlocks after an on-chain delay.</p>
+      <p id="payer-note" class="muted"></p>
+      <div class="scroll" id="payer-balances"></div>
+    </section>
+    <section aria-labelledby="challenge-heading">
+      <h3 id="challenge-heading">Omission challenge</h3>
+      <p class="muted">If a signed receipt is missing from a settled batch, validators can attest to the omission. The simulation checks one locally and sends nothing on-chain.</p>
+      <button class="action" id="simulate-challenge">Simulate omission challenge</button>
+      <form id="attest-challenge" class="controls" hidden>
+        <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
+        <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
+        <button class="action">Collect challenge attestations</button>
+      </form>
+      <div id="challenge-report" hidden></div>
+    </section>
+  </details>
   </div>
 </main>
 <script src="/assets/explorer.js"></script>
@@ -254,7 +311,7 @@ function claimPublisher(epoch,publisherId){
   return run('/api/epochs/'+epoch+'/claim',{publisherId},r=>transactionNotice('Claim paid for epoch '+epoch,r.txHashes));
 }
 function renderPublishers(s){
-  const [t,b]=table(['Publisher','Upstream','Crawls this epoch','Accrued this epoch','Unclaimed','Total paid','Claim']);
+  const [t,b]=table(['Publisher','Content','Crawls in open batch','Owed in open batch','Settled, unclaimed','Paid out','Claim']);
   t.className='ledger';
   const {crawls,balances}=publisherBalances(s), addressCounts=new Map();
   for(const p of s.publishers)addressCounts.set(p.payout,(addressCounts.get(p.payout)??0)+1);
@@ -267,7 +324,7 @@ function renderPublishers(s){
       const shared=el('small','Shared payout address');shared.title=p.payout;name.append(shared);
     }
     row.append(name);
-    row.insertCell().append(el('span',p.deliveryMode==='proxy'?'Publisher origin':'Sample content','badge'));
+    row.insertCell().append(el('span',p.deliveryMode==='proxy'?'Publisher origin':'Built-in pages','badge'));
     row.insertCell().textContent=fmt(crawls.get(p.id)??0);
     row.insertCell().textContent=units(p.accruedTinybars);
     const {paid=0n,unclaimed=0n,nextEpoch,lastPaid}=balances.get(p.payout)??{};
@@ -280,15 +337,15 @@ function renderPublishers(s){
   }
   $('publisher-ledger').replaceChildren(s.publishers.length?t:el('p','No publishers registered.','muted'));
 }
-function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
+function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy||locked();b.onclick=fn;return b}
 function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&(s.forced_exit_chain_now!=null&&s.forced_exit_delay!=null?e.forcedAt+s.forced_exit_delay<=Math.max(s.forced_exit_chain_now,Math.floor(Date.now()/1000)):s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff)}
-function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Withdrawal controls']);
+function renderPayers(s){const [t,b]=table(['Crawler','Deposit in escrow','Soft withdrawal request','Forced exit request','Ready to withdraw','Withdrawal controls']);
 $('payer-note').textContent=s.escrow_halted?'Escrow halted: immediate forced exits and existing claims are available.':s.withdrawal_demo_enabled?'Withdrawals use configured payer keys. Forced exits are subject to the on-chain delay.':'Withdrawal buttons require configured payer keys.';
 for(const a of s.agents){const row=b.insertRow(), payer=row.insertCell(), e=a.payerEscrow;
 payer.append(el('strong',a.name),evidenceNode(s,'account',a.payerAddress,{short:true}));
-for(const amount of [e?.balance,e?.softAmount])row.insertCell().textContent=amount==null?'—':fmt(amount)+' tb';
+for(const amount of [e?.balance,e?.softAmount])row.insertCell().textContent=amount==null?'—':units(amount);
 row.insertCell().textContent=!e?'—':e.forcedAt?new Date(e.forcedAt*1000).toLocaleString():'None';
-row.insertCell().textContent=e?fmt(e.claimable)+' tb':'—';
+row.insertCell().textContent=e?units(e.claimable):'—';
 const actions=row.insertCell();
 if(s.withdrawal_demo_enabled&&e){const submit=(action,extra={})=>run('/api/payers/'+encodeURIComponent(a.id)+'/withdraw',{action,...extra},r=>transactionNotice('Withdrawal sent',[r.txHash]));
 actions.append(button('Request soft',()=>{const amount=Number(prompt('Amount in tinybars'));if(Number.isSafeInteger(amount)&&amount>0)submit('soft',{amount})},s.escrow_halted||!e.balance||!!e.softAmount||!!e.forcedAt),
@@ -300,8 +357,8 @@ $('payer-balances').replaceChildren(t)}
 function renderHistory(s){const dst=$('history'), epochs=[...s.history].reverse();if(!epochs.length)return;
 const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));
 const names=new Map(s.publishers.map(p=>[p.id,p.name]));dst.replaceChildren();
-for(const e of epochs){const box=el('article'),head=el('div',null,'section-top'), title=el('div',null,'row');title.append(el('h3','Epoch '+e.epoch),el('span','Committed','badge positive'));
-head.append(title,button('Claim all (batch)',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>transactionNotice('Paid all claims in '+r.txHashes.length+' transaction'+(r.txHashes.length===1?'':'s'),r.txHashes)),e.payouts.every(p=>p.status==='PAID')));box.append(head);
+for(const e of epochs){const box=el('article'),head=el('div',null,'section-top'), title=el('div',null,'row');title.append(el('h3','Batch '+e.epoch+' (epoch '+e.epoch+')'),el('span','Settled on Hedera','badge positive'));
+head.append(title,button('Pay all claims',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>transactionNotice('Paid all claims in '+r.txHashes.length+' transaction'+(r.txHashes.length===1?'':'s'),r.txHashes)),e.payouts.every(p=>p.status==='PAID')));box.append(head);
 const roots=el('div',null,'roots');for(const [name,value] of [['Claim root',e.claimRoot],['Matrix root',e.matrixRoot]]){
   const r=el('div',name+': '), root=evidenceNode(s,'transaction',e.txHash,{label:value});
   root.title=value;r.append(root);roots.append(r);
@@ -312,13 +369,13 @@ if(e.da_hash){const da=el('div','DA bundle: ');da.append(evidenceNode(s,'da',e.d
 if(e.committee){
 const status=el('div',null,'row'), validators=e.committee.validators||e.committee.signers.map(address=>({address,mode:'local',status:'signed'}));
 for(const v of validators){const badge=el('span',null,'badge');badge.append(evidenceNode(s,'account',v.address,{short:true}),' ('+v.mode+', '+v.status+')');status.append(badge)}
-roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' validators co-signed',e.committee.signers),status)}
-const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),evidenceNode(s,'account',p.publisher,{short:true}));r.insertCell().textContent=units(p.amountTinybars);
-const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
-const status=r.insertCell();status.append(el('strong',label(p.status),p.status==='PAID'?'positive':''));if(p.txHash)status.append(evidenceNode(s,'transaction',p.txHash,{short:true}));r.insertCell().append(button('Claim',()=>claimPublisher(e.epoch,p.publisherIds[0]),p.status==='PAID'))}
+roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' validators signed',e.committee.signers),status)}
+const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),evidenceNode(s,'account',p.publisher,{short:true}));r.insertCell().textContent=units(p.amountTinybars);
+const proof=details(p.proof.length+' proof hash'+(p.proof.length===1?'':'es'),p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
+const status=r.insertCell();status.append(el('strong',label(p.status),p.status==='PAID'?'positive':''));if(p.txHash)status.append(evidenceNode(s,'transaction',p.txHash,{short:true}))}
 const scroll=el('div',null,'scroll');scroll.append(t);box.append(scroll);dst.append(box)}}
-const milliseconds = ms => ms==null ? 'Not measured' : ms.toFixed(2)+' ms';
-const seconds = ms => ms==null ? 'Not measured' : (ms/1000).toFixed(3)+' s';
+const milliseconds = ms => ms==null ? 'Not timed' : ms.toFixed(2)+' ms';
+const seconds = ms => ms==null ? 'Not timed' : (ms/1000).toFixed(3)+' s';
 function renderPipeline(s){
   const r=selectedCrawl, epoch=r?.paymentResponse.extra.epoch;
   const e=r&&s.history.find(close=>close.epoch===epoch);
@@ -327,11 +384,11 @@ function renderPipeline(s){
   const mock=s.settlement_mode==='mock';
   const committee=s.verifier_mode==='committee-2-of-3';
   const stages=[
-    ['x402 request',r?'Receipt issued':'Waiting for a crawl','402, then a signed retry',!!r],
-    ['Engine lane + WAL',r?(r.lane==null?'Receipt recorded':'Lane '+r.lane+', in WAL'):'Waiting',r?'Approved in '+milliseconds(r.approval_ms)+' incl. WAL':'Senders routed to shared lanes',!!r],
-    [committee?'2-of-3 validators':'Operator verifier',e?.committee?e.committee.signers.length+'/'+e.committee.total_validators+' signed':e?(committee?'No committee record':'Operator close'):'Waiting for close','Quorum time not recorded',!!e?.committee||!!e&&!committee],
-    [mock?'Mock epoch close':s.chain_id===296?'Hedera EVM close':'EVM close',e?'Root committed':'Waiting for close',e?'Closed in '+seconds(e.close_ms)+(e.audit?', logged to HCS':', not logged to HCS'):'Logged to HCS if configured',!!e],
-    ['Publisher Merkle claim',paid?'Claimed':e?'Unclaimed':'Waiting for root',paid?(p.claim_ms==null?'No individual timing recorded':'Claimed in '+seconds(p.claim_ms)):'Publisher pulls the payout',paid],
+    ['Paid request',r?'Receipt issued':'Waiting for a crawl','HTTP 402 quote, then a signed retry',!!r],
+    ['Approved off-chain',r?(r.lane==null?'Receipt recorded':'Saved in lane '+r.lane):'Waiting',r?'Approved in '+milliseconds(r.approval_ms)+', including the write to disk':'Each crawler is routed to one engine lane',!!r],
+    [committee?'Validators sign':'Operator verifies',e?.committee?e.committee.signers.length+' of '+e.committee.total_validators+' signed':e?(committee?'No committee record':'Operator close'):'Waiting for batch close',committee?'2 of 3 must sign the batch':'The operator signs the batch',!!e?.committee||!!e&&!committee],
+    [mock?'Batch settled (mock)':s.chain_id===296?'Batch settled on Hedera':'Batch settled on chain',e?'Root committed':'Waiting for batch close',(e?.close_ms==null?'One transaction for the whole batch':'Closed in '+seconds(e.close_ms))+(e?.audit?', logged to HCS':''),!!e],
+    ['Publisher paid',paid?'Claimed':e?'Settled, not yet claimed':'Waiting for batch close',paid?(p.claim_ms==null?'Paid to the payout address':'Claimed in '+seconds(p.claim_ms)):'Paid with a Merkle proof',paid],
   ];
   $('pipeline').replaceChildren(...stages.map(([title,status,note,done])=>{
     const step=el('li',null,'stage'+(done?' done':''));
@@ -343,7 +400,7 @@ function renderPipeline(s){
     evidence.textContent=s.recent_crawls.length?'No receipts match this filter.':'No paid receipt to trace yet.';
     return;
   }
-  const status=paid?'claimed':e?'root committed':epoch===s.epoch?'waiting for close':'receipt issued';
+  const status=receiptStatus(s,r).toLowerCase();
   evidence.replaceChildren(el('p',r.agentId+' paid '+r.publisherId+' for '+r.path),
     el('strong','Epoch '+epoch+', '+status,'positive'),
     el('code','Receipt '+r.paymentResponse.commitmentId));
@@ -353,6 +410,11 @@ function renderPipeline(s){
     evidence.append(da,tx);
   }
   if(paid){const claim=el('div','Claim tx: ');claim.append(evidenceNode(s,'transaction',p.txHash,{short:true}));evidence.append(claim)}
+}
+function receiptStatus(s,r){
+  const e=s.history.find(close=>close.epoch===r.paymentResponse.extra.epoch);
+  const p=e?.payouts.find(payout=>payout.publisherIds.includes(r.publisherId));
+  return p?.status==='PAID'?'Paid to publisher':e?'Settled on Hedera':'Waiting for batch close';
 }
 const receiptId=r=>r?.paymentResponse.commitmentId;
 function receiptSelection(crawls,query,selectedId){
@@ -366,10 +428,13 @@ function renderRecent(s){
   selectedCrawl=selected;
   renderPipeline(s);
   const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
+  const agentNames=new Map(s.agents.map(a=>[a.id,a.name])), publisherNames=new Map(s.publishers.map(p=>[p.id,p.name]));
   if(!rows.length)dst.textContent=s.recent_crawls.length?'No receipts match this filter.':'No paid crawls yet.';
   for(const r of rows){
     const row=el('div',null,'log-item trace-row');
-    const d=details(r.agentId+' → '+r.publisherId+', '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
+    const d=details((agentNames.get(r.agentId)||r.agentId)+' → '+(publisherNames.get(r.publisherId)||r.publisherId)+', '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
+    const amount=r.paymentRequired?.accepts?.[0]?.amount, state=receiptStatus(s,r);
+    d.querySelector('summary').append(el('span',(amount==null?'':units(amount)+' · ')+'epoch '+r.paymentResponse.extra.epoch,'row-meta'),el('span',state,'badge'+(state==='Waiting for batch close'?'':' positive')));
     d.dataset.key=receiptId(r);d.open=saved.has(d.dataset.key);
     const trace=el('button','Trace');trace.type='button';trace.setAttribute('aria-pressed',r===selectedCrawl);
     const select=()=>{selectedCrawl=r;renderPipeline(s);dst.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===trace))};
@@ -391,19 +456,19 @@ function renderAnalytics(s){
     ['Batch claim, last',m.last_batch_claim_ms,true],
   ];
   const log=ms=>Math.log10(1+ms), max=Math.max(1,...series.map(([,ms])=>log(ms??0)));
-  $('latency-caption').textContent='Last '+fmt(a.samples)+' approvals (keeps up to 512). Bars use a log scale and close times are wall-clock.'+(m.last_close_ms==null?' No close timed yet.':'');
+  $('latency-caption').textContent='Last '+fmt(a.samples)+' approvals (keeps up to 512). Bars use a log scale and close times are wall-clock.'+(m.last_close_ms==null?' Close times are kept in memory, so none is shown until a batch closes after the latest restart.':'');
   $('latency-chart').replaceChildren(...series.map(([label,ms,isClose])=>measure(label,isClose?seconds(ms):milliseconds(ms),log(ms??0)/max,isClose?'close-fill':'')));
   const total=m.total_paid_crawls, txs=m.total_committed_epochs, settled=s.stats.settledCrawls;
   const realRatio=m.compression_ratio;
   $('batch-value').textContent=realRatio==null?'No closes yet':realRatio.toFixed(1)+'× compression';
-  $('batch-counts').textContent=fmt(total)+' paid crawls, '+fmt(txs)+(s.settlement_mode==='mock'?' mock closes':' close transactions')+', '+fmt(m.total_claims)+' claims';
+  $('batch-counts').textContent=fmt(total)+' paid crawls, '+fmt(txs)+(s.settlement_mode==='mock'?' mock close':' close transaction')+(txs===1?'':'s')+', '+fmt(m.total_claims)+' claims';
   $('batch-note').textContent=realRatio==null?'Shows up after the first epoch closes.':'Settling '+fmt(settled)+' crawls one at a time would take '+fmt(settled)+' transactions. It took '+fmt(txs)+' ('+(100*(1-txs/settled)).toFixed(1)+'% fewer). Claims and unsettled crawls aren\'t counted.';
   const lanes=s.lane_stats, chart=$('lane-chart'), peak=lanes.reduce((max,l)=>Math.max(max,l.admitted_count),1);
   if(chart.children.length!==lanes.length)chart.replaceChildren(...lanes.map(l=>measure('Lane '+l.lane,'',0)));
   for(const [i,l] of lanes.entries()){
     const row=chart.children[i];
     row.querySelector('.fill').style.width=(100*l.admitted_count/peak)+'%';
-    row.lastChild.textContent=fmt(l.admitted_count)+' admitted (WAL seq)';
+    row.lastChild.textContent=fmt(l.admitted_count)+' payments saved';
   }
 }
 function render(s){latest=s;const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
@@ -411,22 +476,27 @@ $('control-access').hidden=!s.control_token_required;
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
 $('escrow').replaceChildren('Escrow ',evidenceNode(s,'contract',s.escrow_address,{short:true}));
 const token=$('token-contract');token.hidden=!s.token_address;if(s.token_address)token.replaceChildren('Token ',evidenceNode(s,'contract',s.token_address,{short:true}));
-const close=s.history.at(-1), lastClose=$('latest-close');lastClose.hidden=!close;if(close)lastClose.replaceChildren('Last close ',evidenceNode(s,'transaction',close.txHash,{short:true}));
+const close=s.history.at(-1), lastClose=$('latest-close');lastClose.hidden=!close;if(close)lastClose.replaceChildren('Last settlement ',evidenceNode(s,'transaction',close.txHash,{short:true}));
 $('balance').textContent='Pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
-$('epoch').textContent='Epoch '+s.epoch+' ('+label(s.phase)+')';
+$('epoch').textContent='Batch '+s.epoch+' '+label(s.phase).toLowerCase()+' (epoch '+s.epoch+')';
 const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS topic ',evidenceNode(s,'topic',s.hcs_topic_id));
 $('verifier').replaceChildren(s.verifier_mode==='committee-2-of-3'?'2-of-3 committee ('+(s.committee_mode||'local')+')':'Trusted operator',
   ...s.committee_validators.flatMap(address=>[' ',evidenceNode(s,'account',address,{short:true})]));
-const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!engine.hidden){engine.textContent=s.engine_lanes+' lanes with WAL';engine.title=s.engine_lane_stats.map(l=>'Lane '+l.lane+': '+l.admitted+' admitted (WAL seq)').join(' · ')}
+const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!engine.hidden){engine.textContent=s.engine_lanes+' engine lanes';engine.title=s.engine_lane_stats.map(l=>'Lane '+l.lane+': '+l.admitted+' payments saved').join(' · ')}
 $('attest-challenge').hidden=s.committee_mode!=='remote';
-$('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'No approvals yet':'Approved in '+s.avg_approval_ms.toFixed(2)+' ms on average, including journal sync';
-const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
-$('avoided-label').textContent=s.settlement_mode==='mock'?'Transactions saved (simulated)':'Transactions saved';
-$('avoided').textContent=txs?fmt(crawls-txs):'0';
-$('compression').textContent=txs?fmt(crawls)+' crawls settled in '+txs+' close'+(txs===1?'':'s')+' ('+s.settlement_metrics.compression_ratio.toFixed(1)+'×), not counting claims':crawls?fmt(crawls)+' crawls will settle in 1 close, not counting claims':'Compared with one transaction per crawl';
-$('epoch-crawls').textContent=fmt(s.stats.epochCrawls);$('accrued').textContent=units(s.stats.epochAccruedTinybars)+' accrued this epoch';
-$('committed').textContent=fmt(txs);
-options('agent',s.agents);options('publisher',s.publishers);renderPublishers(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s)}
+$('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent='payments approved in total'+(s.avg_approval_ms==null?'':', '+s.avg_approval_ms.toFixed(2)+' ms on average');
+const txs=s.stats.closedEpochs, mockClose=s.settlement_mode==='mock', committee=s.verifier_mode==='committee-2-of-3';
+$('epoch-crawls').textContent=fmt(s.stats.epochCrawls);$('epoch-crawls-label').textContent='payment'+(s.stats.epochCrawls===1?'':'s')+' waiting in batch '+s.epoch;
+$('accrued').textContent=units(s.stats.epochAccruedTinybars);
+$('close-note').textContent='One '+(mockClose?'simulated ':hedera?'Hedera ':'')+'transaction commits the whole batch'+(committee?' after 2 of 3 validators sign it.':'.');
+if(s.auto_close_secs)$('close-note').append(' Batches with payments close automatically every '+(s.auto_close_secs%60?s.auto_close_secs+' seconds':s.auto_close_secs===60?'minute':s.auto_close_secs/60+' minutes')+', and publishers are then paid.');
+const last=s.history.at(-1), summary=$('compression');
+if(txs){summary.replaceChildren('So far: '+fmt(s.stats.settledCrawls)+' payments settled in '+fmt(txs)+(mockClose?' simulated':hedera?' Hedera':'')+' transaction'+(txs===1?'':'s')+'.');if(last)summary.append(' Latest: batch '+last.epoch+', ',evidenceNode(s,'transaction',last.txHash,{short:true}))}
+else summary.textContent='No batch has settled yet.';
+let pubUnclaimed=0n, pubPaid=0n;
+for(const {payouts} of s.history)for(const p of payouts){if(p.status==='PAID')pubPaid+=BigInt(p.amountTinybars);else pubUnclaimed+=BigInt(p.amountTinybars)}
+$('pub-unclaimed').textContent=units(pubUnclaimed);$('pub-paid').textContent=units(pubPaid);
+options('agent',s.agents);options('publisher',s.publishers);renderPublishers(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s);applyLock()}
 function transactionNotice(message,hashes){
   const content=document.createDocumentFragment();content.append(message);
   for(const hash of hashes){if(hash)content.append(' · ',evidenceNode(latest,'transaction',hash,{short:true}))}
@@ -436,20 +506,36 @@ function notice(message,error=false){$('notice').replaceChildren(message);$('not
 async function json(url, options){const r=await fetch(url,options), data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data}
 function stateSnapshot(s){return JSON.stringify([s,s.agents.map(a=>a.payerEscrow&&canExecuteForced(s,a.payerEscrow))])}
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await json('/api/state',{cache:'no-store'}), snapshot=stateSnapshot(s);if(snapshot!==lastSnapshot){render(s);lastSnapshot=snapshot}}finally{refreshing=false}}
-function setBusy(value){busy=value;document.querySelectorAll('.action').forEach(b=>b.disabled=value||b.dataset.unavailable==='true')}
-async function run(url,body,done){if(busy)return;const headers={};if(url!=='/api/crawl'){const token=$('control-access').hidden?'1':$('control-token').value;if(!token){notice('Enter the operator control token first.',true);return}headers['X-Bajillion-Control']=token}setBusy(true);notice('Working…');try{const options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
+function locked(){return !!latest?.control_token_required&&!$('control-token').value}
+function applyLock(){
+  const lock=locked();
+  document.querySelectorAll('.action').forEach(b=>{
+    const gated=lock&&!('public' in b.dataset);
+    b.disabled=busy||b.dataset.unavailable==='true'||gated;
+    b.title=gated?'Operator only. Enter the token under Operator access.':'';
+  });
+  $('lock-state').textContent=lock?'Locked':'Unlocked';$('lock-state').classList.toggle('positive',!lock);
+  document.querySelectorAll('[data-lock-note]').forEach(n=>{n.hidden=!latest?.control_token_required});
+}
+function setBusy(value){busy=value;applyLock()}
+async function run(url,body,done){if(busy)return;const headers={};if(url!=='/api/crawl'){const token=$('control-access').hidden?'1':$('control-token').value;if(!token){$('control-access').open=true;notice('This action is operator only. Enter the operator token under Operator access.',true);return}headers['X-Bajillion-Control']=token}setBusy(true);notice('Working…');try{const options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
 $('swarm').onsubmit=e=>{e.preventDefault();run('/api/simulate',{requests:Number($('count').value)},r=>'Paid for '+r.paid+' crawls in '+r.elapsedMs.toFixed(1)+' ms')};
 $('single').onsubmit=e=>{e.preventDefault();run('/api/crawl',{agentId:$('agent').value,publisherId:$('publisher').value,page:$('page').value},r=>{
+const delivered=r.publisherStatus>=200&&r.publisherStatus<300, amount=r.paymentRequired?.accepts?.[0]?.amount;
 $('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Receipt verified':'Receipt not verified';
-$('steps').replaceChildren(details('402 PAYMENT-REQUIRED',r.paymentRequired),details('PAYMENT-SIGNATURE',r.paymentSignature),details(r.publisherStatus+' PAYMENT-RESPONSE and receipt',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid for '+r.path+(r.publisherStatus>=200&&r.publisherStatus<300?'':' · publisher returned HTTP '+r.publisherStatus)})};
-$('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':transactionNotice('Closed epoch '+r.epoch,[r.txHash]));
+$('crawl-summary').textContent='Paid '+(amount==null?'':units(amount)+' ')+'for '+r.path+(Number.isFinite(r.approvalMs)?', approved in '+r.approvalMs.toFixed(2)+' ms':'');
+$('crawl-receipt').replaceChildren('Receipt ',el('code',r.paymentResponse.commitmentId),'. It now waits in the open batch (step 2).');
+$('crawl-preview').textContent=delivered?(r.articlePreview?'Page returned: '+r.articlePreview:'Page returned.'):'The publisher returned HTTP '+r.publisherStatus+' after accepting payment.';
+selectedCrawl={paymentResponse:r.paymentResponse};
+$('steps').replaceChildren(details('402 PAYMENT-REQUIRED',r.paymentRequired),details('PAYMENT-SIGNATURE',r.paymentSignature),details(r.publisherStatus+' PAYMENT-RESPONSE and receipt',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid for '+r.path+(delivered?'':' · publisher returned HTTP '+r.publisherStatus)})};
+$('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':transactionNotice('Settled batch '+r.epoch,[r.txHash]));
 $('simulate-challenge').onclick=()=>run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Simulated omission verified. Nothing was sent on-chain.'});
 $('attest-challenge').onsubmit=e=>{e.preventDefault();run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return 'Collected '+r.attestation.signers.length+' validator signatures. No halt was submitted.'})};
 const tabs={
-  console:['Console','Agents pay per page over x402 and payments settle in batches.'],
-  receipts:['Receipts','Trace a recent payment from approval to publisher claim.'],
-  publishers:['Publishers','Track open-epoch earnings and settled payouts.'],
-  settlement:['Settlement','Inspect committed epochs, clearing performance, and payer escrow.'],
+  console:['Console','Follow a payment from crawl to publisher payout in four steps.'],
+  receipts:['Receipts','Every paid crawl and where it is on the way to publisher payout.'],
+  publishers:['Publishers','What each publisher has earned, can claim, and has been paid.'],
+  settlement:['Settlement','On-chain proof for each settled batch, plus engine performance.'],
 };
 function tabForHash(hash){const id=hash.slice(1);return Object.hasOwn(tabs,id)?id:'console'}
 function showTab(){
@@ -465,6 +551,7 @@ showTab();
 const linkedReceipt=new URLSearchParams(location.search).get('receipt');
 if(linkedReceipt)$('receipt-query').value=linkedReceipt;
 $('receipt-query').addEventListener('input',()=>{if(latest)renderRecent(latest)});
+$('control-token').addEventListener('input',applyLock);
 if(!/Mac|iPhone|iPad/.test(navigator.platform))$('receipt-shortcut').textContent='Ctrl+K';
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){

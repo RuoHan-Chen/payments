@@ -900,3 +900,13 @@ owner-authorized operator increment.
 - Result (`docs/evidence/operator/e6-prior-comparison.md`): uniform throughput through final close confirmed (2 lanes + 2 validators 36,500/s = 1.06× PR #18; 4 lanes + 2 validators 58,562/s = 1.70×). Repeated pairs not shown (deferred validation 54,960/s < PR #18 61,920/s). p99 not tested (metrics differ).
 - Risks: separate, unpaired runs with different trace sizes, spend rules and thread counts.
 - Recommended next increment: E7 (safety dial), after the owner's go-ahead.
+
+## Console guided flow (dashboard UI only)
+
+- Scope: `crates/payments-gateway/static/index.html` only. No Rust, contract, API or benchmark change. Not deployed.
+- Console tab is now four ordered steps (crawl a page, payments wait in the open batch, settle on Hedera, publishers are paid). A crawl shows its amount, approval time, receipt and page preview inline with a link to trace it.
+- Operator-only buttons are disabled with an "Operator only" note until a token is entered under a collapsed "Operator access" control; the token box no longer sits at the top of every tab. Contract and validator addresses moved under a collapsed "Contracts and validators" row.
+- Receipts rows show amount, epoch and status. Publisher and settlement labels use plain wording; withdrawals show HBAR instead of `tb`; per-row Claim buttons in Settlement were removed (claim from Publishers or "Pay all claims"); withdrawals and omission challenges are under a collapsed Advanced section.
+- Commands: `node --test scripts/dashboard.test.mjs` (7 pass); `cargo test -p payments-gateway`. Rendered against live `/api/state` through a local proxy; two public crawls (10 tinybars each) were made on the live Testnet gateway to check the inline result.
+- Risk: close and claim buttons were checked only for the locked state, not exercised with a token.
+- Step 3 also states the automatic close interval when `/api/state` reports `auto_close_secs` (added by the timed auto-close increment); without that field the text is unchanged.
