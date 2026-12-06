@@ -2,17 +2,17 @@
 
 **Pay per page. Settle in batches.** A crawler gets a page and a signed receipt without an on-chain transaction. Later, many payments share one Hedera settlement transaction. Publishers claim their payouts separately.
 
-[Download the presentation diagram](paygent-architecture.svg)
+![Paygent architecture: pay per page off-chain, settle the batch on Hedera](paygent-architecture.svg)
 
 ## 1. System overview
 
-```mermaid
-flowchart LR
-    A["AI crawler"] --> B["x402 gateway"]
-    B --> C["Clearing operator"]
-    C --> D["2-of-3 validators"]
-    D --> E["Hedera escrow and publisher claim"]
-```
+Read the diagram by its numbers:
+
+1. **Deposit.** The crawler deposits HBAR into `BajillionEscrow` on Hedera once.
+2. **Quote.** It requests a page and the x402 gateway answers `402` with a price.
+3. **Pay.** It retries with a signed payment. The clearing operator books it and the crawler gets the page and a receipt. No Hedera transaction.
+4. **Settle.** Once per batch, 2 of 3 validators re-check the payments and sign, and one `closeEpoch()` transaction settles them all.
+5. **Payout.** The publisher is paid by a `claim()` with a Merkle proof.
 
 `payments-gateway` handles HTTP and coordinates settlement. The clearing operator uses `payments-engine` to route each payer to one of four sharded lanes by default, each with a write-ahead log (WAL). The validator and Hedera steps happen **once per batch**, not on every crawl.
 
