@@ -51,6 +51,12 @@ test('public crawl selects an agent that can afford the selected publisher', () 
   ];
   assert.equal(select({publishers, agents, settlement_mode:'evm'}, 'city-desk').id, 'funded');
   assert.equal(select({publishers, agents, settlement_mode:'mock'}, 'city-desk').id, 'no-escrow');
+  agents.push({id:'public-ready', remainingTinybars:'100', publicCrawlCapacityTinybars:'20'});
+  agents[1].publicCrawlCapacityTinybars='19';
+  agents[2].publicCrawlCapacityTinybars='0';
+  agents[3].publicCrawlCapacityTinybars='0';
+  agents[4].publicCrawlCapacityTinybars='0';
+  assert.equal(select({publishers, agents, settlement_mode:'mock'}, 'city-desk').id, 'public-ready');
 });
 const canExecuteForced = runInNewContext(html.match(/^function canExecuteForced[^\n]+/m)[0] + '\ncanExecuteForced');
 

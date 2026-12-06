@@ -237,7 +237,7 @@ function fundedAgent(s,publisherId){
   const publisher=s.publishers.find(p=>p.id===publisherId);
   if(!publisher)return;
   const price=BigInt(publisher.priceTinybars);
-  return s.agents.find(a=>BigInt(a.remainingTinybars)>=price&&
+  return s.agents.find(a=>BigInt(a.publicCrawlCapacityTinybars??a.remainingTinybars)>=price&&
     (a.payerEscrow?BigInt(a.payerEscrow.balance)>=price&&a.payerEscrow.forcedAt===0:s.settlement_mode!=='evm'));
 }
 function updateCrawlAvailability(announce=true){

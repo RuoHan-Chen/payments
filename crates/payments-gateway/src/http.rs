@@ -1,6 +1,7 @@
 use crate::{
     committee::{RemoteCommittee, THRESHOLD},
     coordinator::{Admission, Coordinator, PaymentReceipt},
+    crawl_limits::CrawlLimits,
     display_hex,
     registry::key,
     settlement::EvmMerkleSettlement,
@@ -8,8 +9,9 @@ use crate::{
     Error, Result,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Path, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    body::to_bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
+    http::{header::RETRY_AFTER, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -23,6 +25,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256 as TokenHash};
 use std::{
     collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -44,6 +47,8 @@ pub struct App {
     origin: String,
     public_origin: Option<String>,
     control_token: Option<[u8; 32]>,
+    crawl_limits: Arc<CrawlLimits>,
+    trust_crawl_proxy: bool,
     sim: Arc<Simulator>,
     withdrawal_signers: Arc<BTreeMap<String, EvmMerkleSettlement>>,
     upstreams: Option<Arc<crate::proxy::Upstreams>>,
@@ -51,8 +56,8 @@ pub struct App {
 
 struct Simulator {
     keys: BTreeMap<String, PrivateKey>,
+    agent_locks: BTreeMap<String, Mutex<()>>,
     namespace: Namespace,
-    http: reqwest::Client,
     run_lock: Mutex<()>,
 }
 
@@ -85,11 +90,7 @@ impl App {
                 return Err(Error::Invalid("simulator key does not match registry"));
             }
         }
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .no_proxy()
-            .build()
-            .map_err(|_| Error::Invalid("could not initialize crawler client"))?;
+        let agent_locks = keys.keys().map(|id| (id.clone(), Mutex::new(()))).collect();
         Ok(Self {
             remote_committee: coordinator.remote_committee(),
             coordinator: Arc::new(Mutex::new(coordinator)),
@@ -99,10 +100,12 @@ impl App {
             origin: origin.trim_end_matches('/').into(),
             public_origin: None,
             control_token: None,
+            crawl_limits: Arc::new(CrawlLimits::new(20_000)),
+            trust_crawl_proxy: false,
             sim: Arc::new(Simulator {
                 keys,
+                agent_locks,
                 namespace: Namespace::new(namespace),
-                http: client,
                 run_lock: Mutex::new(()),
             }),
             withdrawal_signers: Arc::default(),
@@ -211,6 +214,16 @@ impl App {
         self.control_token = Some(TokenHash::digest(token).into());
         Ok(self)
     }
+
+    pub fn with_public_crawl_spend_cap(mut self, cap: u64) -> Self {
+        self.crawl_limits = Arc::new(CrawlLimits::new(cap));
+        self
+    }
+
+    pub fn with_trusted_crawl_proxy(mut self) -> Self {
+        self.trust_crawl_proxy = true;
+        self
+    }
 }
 
 pub fn router(app: App) -> Router {
@@ -230,7 +243,13 @@ pub fn router(app: App) -> Router {
         .route("/dashboard", get(dashboard))
         .route("/docs", get(docs))
         .route("/assets/explorer.js", get(explorer_script))
-        .route("/api/crawl", post(interactive_crawl))
+        .route(
+            "/api/crawl",
+            post(interactive_crawl).layer(middleware::from_fn_with_state(
+                app.clone(),
+                limit_public_crawl,
+            )),
+        )
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
         .route("/healthz", get(healthz))
@@ -288,16 +307,52 @@ async fn da_by_hash(State(app): State<App>, Path(hash): Path<String>) -> Result<
     ))
 }
 
-async fn require_control_header(State(app): State<App>, request: Request, next: Next) -> Response {
-    let mut headers = request.headers().get_all("x-bajillion-control").iter();
-    let allowed = headers.next().is_some_and(|value| match app.control_token {
+fn has_control_header(headers: &HeaderMap, token: Option<[u8; 32]>) -> bool {
+    let mut headers = headers.get_all("x-bajillion-control").iter();
+    headers.next().is_some_and(|value| match token {
         Some(expected) => {
             let candidate: [u8; 32] = TokenHash::digest(value.as_bytes()).into();
             bool::from(candidate.ct_eq(&expected))
         }
         None => value == "1",
-    }) && headers.next().is_none();
-    if !allowed {
+    }) && headers.next().is_none()
+}
+
+fn is_public_crawl(app: &App, headers: &HeaderMap) -> bool {
+    app.control_token.is_none() || !has_control_header(headers, app.control_token)
+}
+
+async fn limit_public_crawl(State(app): State<App>, request: Request, next: Next) -> Response {
+    if is_public_crawl(&app, request.headers()) {
+        let forwarded = app
+            .trust_crawl_proxy
+            .then(|| {
+                request
+                    .headers()
+                    .get_all("x-forwarded-for")
+                    .iter()
+                    .next_back()
+                    .and_then(|header| header.to_str().ok())
+                    .and_then(|value| value.rsplit(',').next())
+                    .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+            })
+            .flatten();
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|addr| addr.0.ip());
+        if let Err(error) = app
+            .crawl_limits
+            .request(forwarded.or(peer).map(|ip| ip.to_canonical()))
+        {
+            return error.into_response();
+        }
+    }
+    next.run(request).await
+}
+
+async fn require_control_header(State(app): State<App>, request: Request, next: Next) -> Response {
+    if !has_control_header(request.headers(), app.control_token) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":if app.control_token.is_some() {
@@ -317,6 +372,17 @@ impl IntoResponse for Error {
             Self::Invalid(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
+            Self::RateLimited {
+                reason,
+                retry_after,
+            } => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(RETRY_AFTER, retry_after.to_string())],
+                    Json(json!({"error":reason})),
+                )
+                    .into_response()
+            }
             Self::Settlement(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -393,24 +459,7 @@ async fn crawl(
     }
     match headers.get(x402::SIGNATURE) {
         None => {
-            let accepted = coordinator.quote(&publisher, path)?;
-            let challenge = Challenge {
-                x402_version: 2,
-                resource: Resource {
-                    url: format!(
-                        "{}{}",
-                        app.public_origin.as_deref().unwrap_or(&app.origin),
-                        path
-                    ),
-                    mime_type: if upstream.is_some() {
-                        "application/octet-stream"
-                    } else {
-                        "text/html"
-                    }
-                    .into(),
-                },
-                accepts: vec![accepted],
-            };
+            let challenge = crawl_quote(&app, &coordinator, &publisher, path, upstream.is_some())?;
             with_header(
                 (
                     StatusCode::PAYMENT_REQUIRED,
@@ -434,19 +483,55 @@ async fn crawl(
                 path.to_owned(),
                 article,
                 auth,
+                false,
             ))
             .await
             .map_err(|_| Error::Conflict("payment admission task unavailable"))??;
-            let response = if let Some(upstream) = upstream {
-                upstream
-                    .get(&publisher, &format!("/{raw_page}"), uri.query())
-                    .await
-            } else {
-                Html(record.page).into_response()
-            };
-            with_header(response, x402::RESPONSE, &record.payment_response)
+            paid_page(&app, &publisher, raw_page, uri.query(), record).await
         }
     }
+}
+
+fn crawl_quote(
+    app: &App,
+    coordinator: &Coordinator,
+    publisher: &str,
+    path: &str,
+    proxy: bool,
+) -> Result<Challenge> {
+    Ok(Challenge {
+        x402_version: 2,
+        resource: Resource {
+            url: format!(
+                "{}{}",
+                app.public_origin.as_deref().unwrap_or(&app.origin),
+                path
+            ),
+            mime_type: if proxy {
+                "application/octet-stream"
+            } else {
+                "text/html"
+            }
+            .into(),
+        },
+        accepts: vec![coordinator.quote(publisher, path)?],
+    })
+}
+
+async fn paid_page(
+    app: &App,
+    publisher: &str,
+    page: &str,
+    query: Option<&str>,
+    record: crate::journal::Accepted,
+) -> Result<Response> {
+    let response = if let Some(upstream) = app.upstreams.as_ref().filter(|u| u.contains(publisher))
+    {
+        upstream.get(publisher, &format!("/{page}"), query).await
+    } else {
+        Html(record.page).into_response()
+    };
+    with_header(response, x402::RESPONSE, &record.payment_response)
 }
 
 async fn admit(
@@ -455,15 +540,28 @@ async fn admit(
     path: String,
     article: String,
     auth: Authorization,
+    public: bool,
 ) -> Result<crate::journal::Accepted> {
     app.check_first_payment_forced_exit(&auth).await?;
     let _admissions = app.admissions.read().await;
     loop {
-        let admission =
-            app.coordinator
-                .lock()
-                .await
-                .reserve(&publisher, &path, &article, auth.clone())?;
+        let admission = {
+            let mut coordinator = app.coordinator.lock().await;
+            if public
+                && coordinator.public_crawl_capacity(&auth.payload.agent_id)?
+                    < auth
+                        .accepted
+                        .amount
+                        .parse::<u64>()
+                        .map_err(|_| Error::Invalid("bad quote amount"))?
+            {
+                return Err(Error::RateLimited {
+                    reason: "This crawler's public allowance is reserved; choose another crawler.",
+                    retry_after: 86_400,
+                });
+            }
+            coordinator.reserve(&publisher, &path, &article, auth.clone())?
+        };
         match admission {
             Admission::Replay(record) => return Ok(*record),
             Admission::Pending(mut ready) => {
@@ -680,23 +778,19 @@ struct InteractiveCrawl {
 
 async fn interactive_crawl(
     State(app): State<App>,
+    headers: HeaderMap,
     Json(input): Json<InteractiveCrawl>,
 ) -> Result<impl IntoResponse> {
     if !valid_slug(&input.publisher_id) || !valid_slug(&input.page) {
         return Err(Error::Invalid("invalid crawl path"));
     }
-    let signer = app
-        .sim
-        .keys
-        .get(&input.agent_id)
-        .ok_or(Error::NotFound("simulator agent"))?;
     Ok(Json(
         paid_fetch(
             &app,
             &input.agent_id,
-            signer,
             &input.publisher_id,
             &input.page,
+            is_public_crawl(&app, &headers),
         )
         .await?,
     ))
@@ -722,19 +816,19 @@ async fn simulate(
         let mut plans: Vec<_> = app
             .sim
             .keys
-            .iter()
-            .filter_map(|(agent, key)| {
+            .keys()
+            .filter_map(|agent| {
                 let cap = coordinator.swarm_payer_capacity(agent);
                 publishers
                     .iter()
                     .any(|(_, p)| p.price_tinybars <= cap.min(remaining))
-                    .then_some((agent.clone(), key.clone(), cap, Vec::new()))
+                    .then_some((agent.clone(), cap, Vec::new()))
             })
             .collect();
         let mut scheduled = 0;
         for round in 0..count {
             let before = scheduled;
-            for (worker, (_, _, cap, crawls)) in plans.iter_mut().enumerate() {
+            for (worker, (_, cap, crawls)) in plans.iter_mut().enumerate() {
                 let publisher = (0..publishers.len())
                     .map(|i| publishers[(round + worker + i) % publishers.len()])
                     .find(|(_, p)| p.price_tinybars <= (*cap).min(remaining));
@@ -759,20 +853,13 @@ async fn simulate(
     };
     let mut workers = JoinSet::new();
     let started = Instant::now();
-    for (agent, signing_key, _, crawls) in plans {
+    for (agent, _, crawls) in plans {
         let app = app.clone();
         workers.spawn(async move {
             let mut latencies = Vec::new();
             for (publisher, i) in crawls {
                 let call = Instant::now();
-                paid_fetch(
-                    &app,
-                    &agent,
-                    &signing_key,
-                    &publisher,
-                    &format!("article-{i}"),
-                )
-                .await?;
+                paid_fetch(&app, &agent, &publisher, &format!("article-{i}"), false).await?;
                 latencies.push(call.elapsed().as_secs_f64() * 1_000.0);
             }
             Ok::<_, Error>(latencies)
@@ -793,82 +880,93 @@ async fn simulate(
 async fn paid_fetch(
     app: &App,
     agent: &str,
-    signer: &PrivateKey,
     publisher: &str,
     page: &str,
+    public: bool,
 ) -> Result<serde_json::Value> {
-    let url = format!("{}/crawl/{publisher}/{page}", app.origin);
-    let response = app
-        .sim
-        .http
-        .get(&url)
-        .send()
+    let proxy = app
+        .upstreams
+        .as_ref()
+        .is_some_and(|u| u.contains(publisher));
+    let path = format!("/crawl/{publisher}/{page}");
+    let (quote, auth, request, operator, payer, payee, record) = {
+        let (app, agent, publisher, page, path) = (
+            app.clone(),
+            agent.to_owned(),
+            publisher.to_owned(),
+            page.to_owned(),
+            path.clone(),
+        );
+        // Complete admission even if the HTTP caller disconnects after dispatch.
+        tokio::spawn(async move {
+            let signer = app
+                .sim
+                .keys
+                .get(&agent)
+                .ok_or(Error::NotFound("simulator agent"))?;
+            let _agent = app.sim.agent_locks[&agent].lock().await;
+            let payer = signer.public_key();
+            let (quote, operator, payee, latest, previous, article) = {
+                let c = app.coordinator.lock().await;
+                let p = c
+                    .registry()
+                    .publishers
+                    .get(&publisher)
+                    .ok_or(Error::NotFound("publisher"))?;
+                let (latest, previous) = c.sender_anchor(&payer);
+                let article = if proxy {
+                    String::new()
+                } else {
+                    article(&p.name, &publisher, &page)
+                };
+                (
+                    crawl_quote(&app, &c, &publisher, &path, proxy)?,
+                    c.operator_key(),
+                    key(&p.public_key)?,
+                    latest,
+                    previous,
+                    article,
+                )
+            };
+            let accepted = quote.accepts[0].clone();
+            let amount = accepted
+                .amount
+                .parse()
+                .map_err(|_| Error::Invalid("bad quote amount"))?;
+            let spend = public
+                .then(|| app.crawl_limits.reserve(amount))
+                .transpose()?;
+            let batch = Map::new([(payee.clone(), amount)])
+                .map_err(|_| Error::Invalid("bad payment amount"))?;
+            let request = SignedRequest::states::<Sha256>(
+                accepted.extra.epoch,
+                payer.clone(),
+                batch,
+                latest.as_ref().map(|(s, p)| (s, p)),
+                &previous,
+            )
+            .map_err(|_| Error::Conflict("could not construct signed crawl payment"))?
+            .sign(signer, &app.sim.namespace);
+            let auth = Authorization {
+                x402_version: 2,
+                payload: Payload {
+                    quote_id: accepted.extra.quote_id.clone(),
+                    idempotency_key: hex::encode(rand::random::<[u8; 16]>()),
+                    agent_id: agent,
+                    request_b64: x402::base64(request.encode()),
+                },
+                accepted,
+            };
+            let record = admit(app.clone(), publisher, path, article, auth.clone(), public).await?;
+            if let Some(spend) = spend {
+                spend.commit();
+            }
+            Ok::<_, Error>((quote, auth, request, operator, payer, payee, record))
+        })
         .await
-        .map_err(|_| Error::Conflict("simulation quote request failed"))?;
-    if response.status() != StatusCode::PAYMENT_REQUIRED {
-        return Err(Error::Conflict("simulation expected HTTP 402"));
-    }
-    let quote: Challenge = response_header(&response, x402::REQUIRED)?;
-    let accepted = quote
-        .accepts
-        .first()
-        .cloned()
-        .ok_or(Error::Invalid("missing quote requirements"))?;
-    let payer = signer.public_key();
-    let (operator, payee, latest, previous) = {
-        let c = app.coordinator.lock().await;
-        let p = c
-            .registry()
-            .publishers
-            .get(publisher)
-            .ok_or(Error::NotFound("publisher"))?;
-        let (latest, previous) = c.sender_anchor(&payer);
-        (c.operator_key(), key(&p.public_key)?, latest, previous)
+        .map_err(|_| Error::Conflict("payment admission task unavailable"))??
     };
-    let amount = accepted
-        .amount
-        .parse()
-        .map_err(|_| Error::Invalid("bad quote amount"))?;
-    let batch =
-        Map::new([(payee.clone(), amount)]).map_err(|_| Error::Invalid("bad payment amount"))?;
-    let request = SignedRequest::states::<Sha256>(
-        accepted.extra.epoch,
-        payer.clone(),
-        batch,
-        latest.as_ref().map(|(s, p)| (s, p)),
-        &previous,
-    )
-    .map_err(|_| Error::Conflict("could not construct signed crawl payment"))?
-    .sign(signer, &app.sim.namespace);
-    let auth = Authorization {
-        x402_version: 2,
-        payload: Payload {
-            quote_id: accepted.extra.quote_id.clone(),
-            idempotency_key: hex::encode(rand::random::<[u8; 16]>()),
-            agent_id: agent.into(),
-            request_b64: x402::base64(request.encode()),
-        },
-        accepted,
-    };
-    let header = x402::encode(&auth)?;
-    let retry = || {
-        app.sim
-            .http
-            .get(&url)
-            .header(x402::SIGNATURE, &header)
-            .send()
-    };
-    let response = match retry().await {
-        Ok(response) => response,
-        Err(_) => retry()
-            .await
-            .map_err(|_| Error::Conflict("paid crawl request failed after retry"))?,
-    };
-    let publisher_status = response.status();
-    if !publisher_status.is_success() && !response.headers().contains_key(x402::RESPONSE) {
-        return Err(Error::Conflict("paid crawl was not accepted"));
-    }
-    let result: PaymentResponse = response_header(&response, x402::RESPONSE)?;
+    let result: PaymentResponse = x402::decode(&record.payment_response)?;
     let receipt_bytes = x402::unbase64(&result.extra.receipt_b64, 2_048)?;
     let receipt = PaymentReceipt::decode_cfg(Copying(&receipt_bytes), &())
         .map_err(|_| Error::Invalid("invalid response receipt"))?;
@@ -882,19 +980,16 @@ async fn paid_fetch(
     {
         return Err(Error::Conflict("crawl receipt verification failed"));
     }
+    let response = paid_page(app, publisher, page, None, record).await?;
+    let publisher_status = response.status();
     let plain_text = response
         .headers()
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.split(';').next() == Some("text/plain"));
-    let bytes = response
-        .bytes()
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .map_err(|_| Error::Conflict("could not read paid page"))?;
-    let proxy = app
-        .upstreams
-        .as_ref()
-        .is_some_and(|u| u.contains(publisher));
     let article_preview = if !publisher_status.is_success() {
         None
     } else if !proxy {
@@ -910,24 +1005,10 @@ async fn paid_fetch(
         .lock()
         .await
         .crawl_approval_ms(&result.commitment_id);
-    Ok(
-        json!({"agentId":agent,"publisherId":publisher,"path":format!("/crawl/{publisher}/{page}"),
+    Ok(json!({"agentId":agent,"publisherId":publisher,"path":path,
         "paymentRequired":quote,"paymentSignature":auth,"paymentResponse":result,"receiptVerified":true,
         "approvalMs":approval_ms,"articlePreview":article_preview,"publisherStatus":publisher_status.as_u16(),
         "receipt":{"epoch":receipt.state.epoch,"cumulativeAmount":receipt.amount.to_string(),
             "payer":x402::base64(receipt.state.account.encode()),"receiver":x402::base64(receipt.receiver.encode()),
-            "paymentsRoot":display_hex(receipt.state.payments.as_ref()),"position":receipt.position}}),
-    )
-}
-
-fn response_header<T: serde::de::DeserializeOwned>(
-    response: &reqwest::Response,
-    name: &'static str,
-) -> Result<T> {
-    let value = response
-        .headers()
-        .get(name)
-        .and_then(|x| x.to_str().ok())
-        .ok_or(Error::Invalid("missing payment header"))?;
-    x402::decode(value)
+            "paymentsRoot":display_hex(receipt.state.payments.as_ref()),"position":receipt.position}}))
 }
