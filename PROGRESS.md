@@ -180,6 +180,12 @@ Owner review of the open-loop queue-sampling fix and Phase 4 report/evidence. Af
 - Approval percentiles use the last 512 successful admissions. Timing samples are process-local; history and WAL counts recover from durable state. Close and claim duration measure gateway operations, not isolated chain finality. The realized compression shown in the UI excludes pending crawls and claim transactions.
 - Verification: `cargo test -p payments-engine -p payments-gateway` reported 62 passed, 0 failed; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, embedded-script `node --check` for both pages, and `git diff --check` exited 0. `node --test scripts/*.test.mjs sdk/x402-hedera-bajillion/test/*.test.mjs` reported 13 passed, 0 failed. Chrome verified the local mock receipt-to-claim flow and quickstart navigation; no live deployment. Next: after authorization, check a real judge payment on the target network.
 
+### Milestone 10 — Unified gateway dashboard
+
+- Combined #46’s neutral light/system dark theme and developer quickstart with #47’s hash navigation and receipt search. Overview keeps the crawl controls; Epochs keeps close, claim and challenge evidence. Publishers now shows open-epoch activity and payout-address balances with individual claims instead of the crawl matrix. The docs still verify the receipt’s own `extra.epoch`.
+- Verification: embedded `node --check` (both pages), `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `git diff --check` exited 0. `cargo test -p payments-gateway`: 41 passed, 0 failed, 0 ignored. `node --test scripts/dashboard.test.mjs`: 5 passed, 0 failed. Headless Chrome verified all six tabs, the invalid-hash fallback, receipt filtering, the SDK quickstart, and 25 mock paid crawls settling in one close with individual and batch claims. The temporary gateway was stopped. No live deployment or live HashScan link was tested.
+- Next: rehearse the same payment and evidence flow on Hedera Testnet after the release review and deployment approval.
+
 ## Current Follow-up: queue sampling and Phase 4 report
 
 The open-loop queue-sampling fix is committed as `d4545f0eb0a2fe122b614f652d7c77fe6746735d`. The operator-report update is stacked on this change and contains the report, evidence, policy and claims-index updates.
