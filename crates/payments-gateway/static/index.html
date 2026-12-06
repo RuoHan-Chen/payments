@@ -3,120 +3,207 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bajillion Pay-Per-Crawl Gateway</title>
+<title>Bajillion gateway</title>
 <style>
-:root{color-scheme:dark;--bg:#0a1019;--panel:#111b29;--border:#26374b;--text:#f0f6ff;--muted:#a9b9ce;--cyan:#72f5d0;--blue:#a8c4ff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#152841,transparent 55%),var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
-main{max-width:1360px;margin:auto;padding:34px 26px 64px}h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4.1vw,50px);line-height:1.12;letter-spacing:-.045em}h2{font-size:20px}h3{font-size:16px}.eyebrow,.label{font-size:11px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.eyebrow{color:var(--cyan);margin-bottom:9px}
-.subtitle{color:var(--blue);font-size:18px;margin-top:8px}.status,.row,.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.status{margin:18px 0 20px}.badge{border:1px solid var(--border);padding:5px 9px;border-radius:6px;color:var(--muted);background:#0e1724}.positive{color:var(--cyan)}
-[hidden]{display:none}a{color:var(--blue);overflow-wrap:anywhere}code,pre,.mono{font-family:ui-monospace,monospace}code{overflow-wrap:anywhere}
-.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.panel,.kpi{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}.kpi strong{display:block;color:var(--cyan);font-size:29px;line-height:1.2;margin:8px 0;font-variant-numeric:tabular-nums;letter-spacing:-.03em}.muted,small{color:var(--muted)}.panel{margin-top:14px}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}.section-top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-button,select,input{font:inherit;padding:8px 10px;border:1px solid #465b77;border-radius:7px;background:#0b1421;color:var(--text)}button{cursor:pointer;font-weight:700}button.primary{background:var(--cyan);color:#072019;border-color:var(--cyan)}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}input{width:130px}.notice{min-height:23px;margin-top:9px;color:var(--cyan)}.error{color:#ffacae}
-.scroll{overflow:auto}table{border-collapse:separate;border-spacing:5px;width:100%;text-align:left;min-width:610px}th,td{padding:8px 9px}th{color:var(--muted);font-weight:600}tbody th{color:var(--text)}td{border-radius:6px;background:#0d1623;font-variant-numeric:tabular-nums}td.hot{background:#164436;color:#d9fff2}tbody th small,td strong,td small{display:block}
-details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:260px;overflow:auto;background:#0a111c;padding:10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.claim-table{min-width:510px}.claims article+article{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}.roots{display:grid;gap:5px;margin:8px 0 10px}.roots code{color:var(--blue)}.log-item{border-bottom:1px solid var(--border);padding-bottom:7px}.log-item:last-child{border-bottom:0}.status a{color:inherit}
-@media(max-width:850px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}@media(max-width:470px){main{padding:20px 12px}.kpi{padding:11px}.kpi strong{font-size:22px}}
-nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}nav a{padding:6px 11px;border-radius:7px}nav a[aria-current]{background:#173b39;color:var(--cyan)}
-.pipeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none;margin:12px 0;padding:0}.stage{padding:12px;border:1px solid var(--border);border-radius:8px;background:#0e1724;min-width:0}.stage.done{background:#102822;border-color:#28624e}.stage .badge{display:inline-block;font-size:12px;margin:8px 0 4px}.stage small{display:block}.stage h3{min-height:2.9em}.trace-evidence{display:grid;gap:4px;overflow-wrap:anywhere}.trace-evidence p{margin:4px 0}
-.chart{display:grid;gap:8px;margin-top:10px}.measure{display:grid;grid-template-columns:minmax(115px,1fr) minmax(60px,2fr) minmax(75px,auto);align-items:center;gap:10px}.track{height:8px;border-radius:6px;background:#233247;overflow:hidden}.fill{display:block;height:100%;width:0;background:var(--cyan);border-radius:inherit;transition:width .3s ease-out}.fill.close-fill{background:var(--blue)}.measure small:last-child{text-align:right;font-variant-numeric:tabular-nums}.batch-value{font-size:clamp(22px,4vw,34px);font-weight:750;color:var(--cyan);margin:6px 0}.trace-row{display:flex;gap:10px;align-items:baseline;padding:6px 0}.trace-row details{flex:1}.trace-row button{font-size:12px;flex:none}.trace-row button[aria-pressed="true"]{border-color:var(--cyan);color:var(--cyan)}
-@media(max-width:850px){.pipeline{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}.stage h3{min-height:0}}
+:root{color-scheme:light dark;--bg:#fff;--subtle:#f6f8fa;--border:#e3e8ee;--text:#3c4257;--heading:#1a1f36;--muted:#697386;--link:#3a5ccc;--accent:#3a5ccc;--accent-soft:#eef2fd;--ok:#127a4f;--ok-bg:#e8f5ee;--err:#c0392b;--track:#e9edf2;--shadow:0 1px 1px rgba(0,0,0,.04),0 0 0 1px rgba(60,66,87,.14)}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141c;--subtle:#151c26;--border:#253042;--text:#c1c9d6;--heading:#f1f4f8;--muted:#8b96a8;--link:#8fa8ff;--accent:#7d97ff;--accent-soft:#1a2340;--ok:#5fd39a;--ok-bg:#12291f;--err:#ff8f86;--track:#1f2836;--shadow:0 0 0 1px #2c384b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+[hidden]{display:none!important}
+a{color:var(--link);text-decoration:none;overflow-wrap:anywhere}a:hover{text-decoration:underline}
+code,pre,.mono{font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}code{font-size:12.5px;overflow-wrap:anywhere}
+h1,h2,h3,p{margin:0}h1,h2,h3{color:var(--heading);font-weight:600}h1{font-size:24px;letter-spacing:-.01em}h2{font-size:16px}h3{font-size:14px}
+.muted,small{color:var(--muted)}small{font-size:12.5px}.positive{color:var(--ok)}.error{color:var(--err)}
+.topbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:24px;height:56px;padding:0 24px;border-bottom:1px solid var(--border);background:var(--bg)}
+.brand{font-weight:600;color:var(--heading);white-space:nowrap}.brand span{color:var(--muted);font-weight:400}.brand:hover{text-decoration:none}
+.topbar nav{display:flex;gap:20px}.topbar nav a{color:var(--muted);padding:17px 0;border-bottom:2px solid transparent}.topbar nav a:hover{color:var(--heading);text-decoration:none}.topbar nav a[aria-current]{color:var(--heading);border-bottom-color:var(--heading)}
+.topbar nav{min-width:0;overflow:auto;white-space:nowrap;padding-inline:3px}
+.topbar>a:last-child{margin-left:auto;white-space:nowrap}
+main{max-width:1200px;margin:auto;padding:32px 24px 80px}
+.page-head{padding-bottom:20px;border-bottom:1px solid var(--border)}.subtitle{color:var(--muted);margin-top:4px}
+.status,.row,.controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.status{margin-top:14px}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:18px;padding:1px 7px;border-radius:4px;background:var(--subtle);color:var(--text);box-shadow:inset 0 0 0 1px var(--border);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.badge.positive{background:var(--ok-bg);color:var(--ok);box-shadow:none}.status{gap:4px 18px}.status .badge{background:none;box-shadow:none;padding:0;font-size:13px;color:var(--muted)}.status .badge.positive{color:var(--ok)}.status #network::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:2px}.status a{color:var(--link)}
+.label{font-size:13px;color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--border)}
+.kpi{padding:20px 20px 20px 0}.kpi+.kpi{padding-left:20px;border-left:1px solid var(--border)}
+.kpi strong{display:block;color:var(--heading);font-size:24px;font-weight:600;line-height:1.25;margin:4px 0;font-variant-numeric:tabular-nums}.kpi strong small{font-size:14px;font-weight:400}.kpi>small{display:block}
+.panel{padding:28px 0;border-bottom:1px solid var(--border)}.panel:last-child{border-bottom:0}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:12px 40px}.split>.panel{min-width:0}
+.section-top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.section-top h2,.section-top h3{margin:0}
+.panel>h2{margin-bottom:12px}
+button,select,input{font:inherit;font-size:14px;line-height:20px;padding:5px 10px;border:0;border-radius:5px;background:var(--bg);color:var(--heading);box-shadow:var(--shadow)}
+button{cursor:pointer;font-weight:500}button:hover:not(:disabled){background:var(--subtle)}
+button.primary{background:var(--accent);color:#fff;box-shadow:0 1px 1px rgba(0,0,0,.12)}button.primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.08)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+input{width:130px}label{color:var(--muted)}#control-access{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.controls{padding:2px 0}
+.notice{min-height:21px;margin:12px 0;font-size:13px;color:var(--ok)}.notice.error{color:var(--err)}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:left;min-width:610px;font-size:13.5px}
+th,td{padding:9px 12px 9px 0;border-bottom:1px solid var(--border);vertical-align:top}
+thead th{font-size:12px;font-weight:500;color:var(--muted);border-bottom-color:var(--border)}
+tbody th{color:var(--heading);font-weight:500}td{font-variant-numeric:tabular-nums}
+tbody tr:last-child>*{border-bottom:0}
+tbody th small,td strong,td small{display:block}td strong{font-weight:500}
+td .action{margin:0 6px 6px 0;font-size:12.5px;padding:3px 8px}
+details{margin-top:6px}summary{cursor:pointer;color:var(--link)}
+pre{max-height:260px;overflow:auto;background:var(--subtle);border:1px solid var(--border);padding:10px 12px;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0}
+.claim-table{min-width:510px}.claims article+article{border-top:1px solid var(--border);margin-top:20px;padding-top:20px}
+.ledger-note{margin-bottom:12px}.ledger{min-width:810px}
+.roots{display:grid;gap:4px;margin:10px 0 14px;font-size:13px;color:var(--muted)}.roots code{color:var(--heading)}
+.log-item{border-bottom:1px solid var(--border)}.log-item:last-child{border-bottom:0}
+.pipeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));list-style:none;margin:16px 0;padding:0}
+.stage{position:relative;padding:18px 14px 0 0;min-width:0;border-top:2px solid var(--track)}.stage.done{border-top-color:var(--ok)}
+.stage::before{content:"";position:absolute;top:-6px;left:0;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--track)}.stage.done::before{background:var(--ok);border-color:var(--ok)}
+.stage h3{font-size:13px;font-weight:500}.stage .badge{margin:8px 0 4px}.stage small{display:block}
+.trace-evidence{display:grid;gap:4px;overflow-wrap:anywhere;font-size:13px;padding:12px 14px;background:var(--subtle);border-radius:5px}.trace-evidence p{margin:0}
+.chart{display:grid;gap:10px;margin-top:14px}
+.measure{display:grid;grid-template-columns:minmax(115px,1fr) minmax(60px,2fr) minmax(75px,auto);align-items:center;gap:12px}
+.track{height:6px;border-radius:3px;background:var(--track);overflow:hidden}.fill{display:block;height:100%;width:0;background:var(--accent);border-radius:inherit;transition:width .3s ease-out}.fill.close-fill{background:var(--muted)}
+.measure small:first-child{color:var(--text)}.measure small:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.batch-value{font-size:24px;font-weight:600;color:var(--heading);margin:4px 0 6px;font-variant-numeric:tabular-nums}
+.trace-row{display:flex;gap:12px;align-items:baseline;padding:8px 0}.trace-row details{flex:1;margin:0}.trace-row button{font-size:12.5px;padding:3px 8px;flex:none}.trace-row button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#receipt-query{width:min(240px,100%)}kbd{color:var(--muted);white-space:nowrap}
+#simulate-challenge{margin-top:4px}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi:nth-child(3){padding-left:0;border-left:0}.kpi:nth-child(n+3){border-top:1px solid var(--border)}.split{grid-template-columns:1fr}.split>.panel:first-child{border-bottom:1px solid var(--border)}.pipeline{grid-template-columns:1fr;gap:0}.stage{border-top:0;border-left:2px solid var(--track);padding:0 0 16px 18px}.stage.done{border-left-color:var(--ok)}.stage::before{top:0;left:-6px}}
+@media(max-width:520px){main{padding:24px 16px 64px}.topbar{padding:0 16px}.brand span{display:none}.kpis{grid-template-columns:1fr}.kpi,.kpi+.kpi{padding:16px 0;border-left:0}.kpi+.kpi{border-top:1px solid var(--border)}.kpi strong{font-size:20px}.measure{grid-template-columns:1fr auto}.measure .track{grid-column:1/-1;grid-row:2}}
 @media(prefers-reduced-motion:reduce){.fill{transition:none}}
 </style>
 </head>
 <body>
+<header class="topbar">
+  <a class="brand" href="#overview">Bajillion</a>
+  <nav aria-label="Primary">
+    <a href="#overview" data-tab="overview" aria-current="page">Overview</a>
+    <a href="#receipts" data-tab="receipts">Receipts</a>
+    <a href="#publishers" data-tab="publishers">Publishers</a>
+    <a href="#payers" data-tab="payers">Payers</a>
+    <a href="#epochs" data-tab="epochs">Epochs</a>
+    <a href="#analytics" data-tab="analytics">Analytics</a>
+  </nav>
+  <a href="/docs">Docs</a>
+</header>
 <main>
-  <nav aria-label="Primary"><a href="/" aria-current="page">Analytics Dashboard</a><a href="/docs">Developer Docs</a></nav>
-  <header>
-    <p class="eyebrow">Live settlement demo</p>
-    <h1>Bajillion Pay-Per-Crawl Gateway</h1>
-    <p class="subtitle">x402 v2 <code>batch-settlement</code> on Hedera</p>
+  <header class="page-head">
+    <h1 id="page-title">Overview</h1>
+    <p class="subtitle" id="page-sub">Agents pay per page over x402 and payments settle in batches.</p>
     <div class="status">
       <span class="badge positive" id="network">Connecting…</span><span class="badge" id="escrow"></span>
       <span class="badge" id="balance">Escrow pool —</span><span class="badge" id="epoch">Epoch —</span>
-      <span class="badge positive" id="hcs" hidden></span>
-      <span class="badge" id="verifier">Trusted-Operator MVP</span>
+      <span class="badge" id="hcs" hidden></span>
+      <span class="badge" id="verifier">Trusted operator</span>
       <span class="badge" id="engine" hidden></span>
     </div>
   </header>
+  <p class="notice" id="notice" role="status" aria-live="polite"></p>
+  <label id="control-access" hidden>Demo control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
+  <div data-view="overview">
   <section class="kpis" aria-label="Key metrics">
-    <div class="kpi"><p class="label">Paid crawls accepted</p><strong id="accepted">—</strong><small id="latency">Awaiting preconfirmations</small></div>
-    <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Per-page exact vs. Merkle closes, excluding claims</small></div>
-    <div class="kpi"><p class="label">Active agent × publisher pairs</p><strong id="pairs">—</strong><small id="accrued">Current epoch accrued: —</small></div>
-    <div class="kpi"><p class="label">Local benchmark reference</p><strong>72,976 <small>/ sec</small></strong><small>Approvals • 58,562 payments/sec through close<br><a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">payments-bench evidence ↗</a> · not gateway TPS</small></div>
+    <div class="kpi"><p class="label">Paid crawls</p><strong id="accepted">—</strong><small id="latency">No approvals yet</small></div>
+    <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Compared with one transaction per crawl</small></div>
+    <div class="kpi"><p class="label">Crawls this epoch</p><strong id="epoch-crawls">—</strong><small id="accrued">—</small></div>
+    <div class="kpi"><p class="label">Committed epochs</p><strong id="committed">—</strong><small>One close per settled batch</small></div>
   </section>
   <section class="panel" aria-labelledby="controls-heading">
-    <label id="control-access" hidden>Demo control token <input id="control-token" type="password" autocomplete="off" maxlength="256"></label>
-    <div class="section-top"><h2 id="controls-heading">Crawl &amp; settle</h2><button class="action" id="close">Close Epoch</button></div>
+    <div class="section-top"><h2 id="controls-heading">Run a paid crawl</h2><a href="#receipts">View receipts</a></div>
     <div class="split">
       <form id="swarm" class="controls">
         <label for="count">Paid crawls</label><select id="count"><option>25</option><option selected>50</option><option>100</option></select>
-        <button class="action primary">Run Crawler Swarm</button>
+        <button class="action primary">Run crawler swarm</button>
       </form>
       <form id="single" class="controls">
         <select id="agent" aria-label="Agent" required></select><select id="publisher" aria-label="Publisher" required></select>
         <input id="page" aria-label="Page slug" required value="article-1" maxlength="64" pattern="[A-Za-z0-9_\-]+">
-        <button class="action">Single Interactive Crawl</button>
+        <button class="action">Crawl one page</button>
       </form>
     </div>
-    <p class="notice" id="notice" role="status" aria-live="polite"></p>
-    <button class="action" id="simulate-challenge">Simulate Omission Challenge</button>
-    <form id="attest-challenge" class="controls" hidden>
-      <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
-      <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
-      <button class="action">Collect Challenge Attestations</button>
-    </form>
-    <div id="challenge-report" hidden></div>
     <div id="inspection" hidden>
       <div class="section-top"><h3>Interactive crawl inspector</h3><span class="badge positive" id="verified"></span></div>
       <div id="steps"></div>
     </div>
   </section>
+  </div>
+  <div data-view="receipts" hidden>
   <section class="panel" aria-labelledby="trace-heading">
-    <div class="section-top"><h2 id="trace-heading" tabindex="-1">Payment Lifecycle</h2><a href="#recent-heading">Browse recent receipts ↓</a></div>
+    <div class="section-top"><h2 id="trace-heading" tabindex="-1">Payment lifecycle</h2></div>
     <ol id="pipeline" class="pipeline"></ol>
     <div id="trace-evidence" class="trace-evidence muted">No paid receipt to trace yet.</div>
   </section>
+  <section class="panel" aria-labelledby="recent-heading">
+    <div class="section-top">
+      <h2 id="recent-heading">Recent paid crawls</h2>
+      <div class="row"><input id="receipt-query" type="search" placeholder="Filter receipts" autocomplete="off" aria-label="Filter receipts"><kbd id="receipt-shortcut">⌘K</kbd></div>
+    </div>
+    <div id="recent" class="muted">No paid crawls yet.</div>
+  </section>
+  </div>
+  <div data-view="analytics" hidden>
   <div class="split">
     <section class="panel" aria-labelledby="speed-heading">
-      <h2 id="speed-heading">Approval vs. Settlement</h2>
+      <h2 id="speed-heading">Approval vs. settlement</h2>
       <p id="latency-caption" class="muted"></p>
       <div id="latency-chart" class="chart"></div>
     </section>
     <section class="panel" aria-labelledby="batch-heading">
-      <h2 id="batch-heading">Batch Compression</h2>
+      <h2 id="batch-heading">Batch compression</h2>
       <div id="batch-value" class="batch-value"></div>
       <p id="batch-counts"></p>
       <p id="batch-note" class="muted"></p>
     </section>
   </div>
   <section class="panel" aria-labelledby="lanes-heading">
-    <div class="section-top"><h2 id="lanes-heading">Sender Lanes &amp; WAL Activity</h2><small>Durable admission counts · bar lengths relative to the busiest lane</small></div>
+    <div class="section-top"><h2 id="lanes-heading">Sender lanes and WAL activity</h2><small>Payments admitted per lane, scaled to the busiest one</small></div>
     <div id="lane-chart" class="chart"></div>
   </section>
-  <section class="panel" aria-labelledby="matrix-heading">
-    <div class="section-top"><h2 id="matrix-heading">Live Crawl Matrix</h2><small>Open-epoch spend · brighter cells indicate higher spend</small></div>
-    <div class="scroll" id="matrix"></div>
+  <section class="panel">
+    <h2>Engine benchmark</h2>
+    <p class="muted">72,976 approvals/s and 58,562 payments/s through close, measured offline with payments-bench, not on this gateway. <a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">Read the report</a></p>
   </section>
+  </div>
+  <div data-view="publishers" hidden>
+  <section class="panel" aria-labelledby="publishers-heading">
+    <div class="section-top"><h2 id="publishers-heading">Publisher settlement ledger</h2></div>
+    <p class="muted ledger-note">Settled balances are per payout address. Claim the oldest unpaid epoch, or see all proofs and transactions in <a href="#epochs">Epochs</a>.</p>
+    <div class="scroll" id="publisher-ledger"></div>
+  </section>
+  </div>
+  <div data-view="payers" hidden>
   <section class="panel" aria-labelledby="payer-heading">
-    <h2 id="payer-heading">Payer Escrow &amp; Withdrawals</h2>
+    <h2 id="payer-heading">Payer escrow and withdrawals</h2>
     <p id="payer-note"></p>
     <div class="scroll" id="payer-balances"></div>
   </section>
+  </div>
+  <div data-view="epochs" hidden>
   <section class="panel claims" aria-labelledby="settlement-heading">
-    <div class="section-top"><h2 id="settlement-heading">Epoch Settlement &amp; Publisher Claims</h2><small>Publisher totals → Merkle proofs → pull claims</small></div>
+    <div class="section-top"><h2 id="settlement-heading">Epoch settlement and publisher claims</h2><button class="action primary" id="close">Close epoch</button></div>
     <div id="history" class="muted">No committed epochs yet.</div>
   </section>
-  <section class="panel" aria-labelledby="recent-heading"><h2 id="recent-heading">Recent paid crawls</h2><div id="recent" class="muted">No paid crawls yet.</div></section>
+  <section class="panel" aria-labelledby="challenge-heading">
+    <h2 id="challenge-heading">Omission challenge</h2>
+    <button class="action" id="simulate-challenge">Simulate omission challenge</button>
+    <form id="attest-challenge" class="controls" hidden>
+      <label for="challenge-epoch">Settled epoch</label><input id="challenge-epoch" type="number" min="1" required>
+      <label for="challenge-receipt">Omitted receipt (base64)</label><input id="challenge-receipt" required>
+      <button class="action">Collect challenge attestations</button>
+    </form>
+    <div id="challenge-report" hidden></div>
+  </section>
+  </div>
 </main>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 let busy = false, refreshing = false, lastSnapshot = '';
-let selectedCrawl;
+let selectedCrawl, latest;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 const fmt = n => BigInt(n).toLocaleString('en-US');
 function hbar(n){const t=BigInt(n), f=String(t%100000000n).padStart(8,'0').replace(/0+$/,'');return fmt(t/100000000n)+(f?'.'+f:'')}
 let asset='0.0.0';
-function units(n){return asset==='0.0.0'?fmt(n)+' tinybars · '+hbar(n)+' HBAR':fmt(n)+' base units ('+asset+')'}
+function units(n){return asset==='0.0.0'?hbar(n)+' HBAR':fmt(n)+' base units ('+asset+')'}
+const label=v=>String(v).charAt(0)+String(v).slice(1).toLowerCase().replace(/_/g,' ');
 function link(text,url){
   if(!url)return el('code',text);
   try {
@@ -128,7 +215,53 @@ function link(text,url){
 function details(title,data,open=false){const d=el('details');d.open=open;d.append(el('summary',title),el('pre',JSON.stringify(data,null,2)));return d}
 function options(id, entries){const select=$(id), prev=select.value;if(select.options.length)return;for(const entry of entries){const o=el('option',entry.name);o.value=entry.id;select.append(o)}if(prev)select.value=prev}
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
-function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));const peak=s.matrix.reduce((max,c)=>Math.max(max,Number(c.amountTinybars)),1);for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.style.backgroundColor='hsl(158 56% '+(12+20*Number(c.amountTinybars)/peak)+'%)';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
+function publisherBalances(s){
+  const crawls=new Map(), balances=new Map();
+  for(const c of s.matrix)crawls.set(c.publisherId,(crawls.get(c.publisherId)??0)+c.count);
+  for(const {epoch,payouts} of s.history)for(const payout of payouts){
+    const balance=balances.get(payout.publisher)??{paid:0n,unclaimed:0n};
+    if(payout.status==='PAID'){
+      balance.paid+=BigInt(payout.amountTinybars);
+      if(payout.txHash&&(!balance.lastPaid||epoch>balance.lastPaid.epoch)){
+        balance.lastPaid={epoch,txHash:payout.txHash,hashScan:payout.hashScan};
+      }
+    }else{
+      balance.unclaimed+=BigInt(payout.amountTinybars);
+      if(balance.nextEpoch==null||epoch<balance.nextEpoch)balance.nextEpoch=epoch;
+    }
+    balances.set(payout.publisher,balance);
+  }
+  return {crawls,balances};
+}
+function claimPublisher(epoch,publisherId){
+  return run('/api/epochs/'+epoch+'/claim',{publisherId},()=> 'Claim paid for epoch '+epoch);
+}
+function renderPublishers(s){
+  const [t,b]=table(['Publisher','Upstream','Crawls this epoch','Accrued this epoch','Unclaimed','Total paid','Claim']);
+  t.className='ledger';
+  const {crawls,balances}=publisherBalances(s), addressCounts=new Map();
+  for(const p of s.publishers)addressCounts.set(p.payout,(addressCounts.get(p.payout)??0)+1);
+  for(const p of s.publishers){
+    const row=b.insertRow(), name=el('th',p.name);
+    name.scope='row';
+    if(addressCounts.get(p.payout)>1){
+      const shared=el('small','Shared payout address');shared.title=p.payout;name.append(shared);
+    }
+    row.append(name);
+    row.insertCell().append(el('span',p.deliveryMode,'badge'));
+    row.insertCell().textContent=fmt(crawls.get(p.id)??0);
+    row.insertCell().textContent=units(p.accruedTinybars);
+    const {paid=0n,unclaimed=0n,nextEpoch,lastPaid}=balances.get(p.payout)??{};
+    row.insertCell().textContent=units(unclaimed);
+    const paidCell=row.insertCell();paidCell.append(el('strong',units(paid)));
+    if(lastPaid){
+      const tx=link(lastPaid.hashScan?'Epoch '+lastPaid.epoch+' · HashScan':lastPaid.txHash.slice(0,16)+'…',lastPaid.hashScan);
+      tx.title=lastPaid.txHash;paidCell.append(tx);
+    }
+    row.insertCell().append(button(nextEpoch==null?'Claim':'Claim epoch '+nextEpoch,()=>claimPublisher(nextEpoch,p.id),nextEpoch==null));
+  }
+  $('publisher-ledger').replaceChildren(s.publishers.length?t:el('p','No publishers registered.','muted'));
+}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
 function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&(s.forced_exit_chain_now!=null&&s.forced_exit_delay!=null?e.forcedAt+s.forced_exit_delay<=Math.max(s.forced_exit_chain_now,Math.floor(Date.now()/1000)):s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff)}
 function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
@@ -139,56 +272,59 @@ for(const amount of [e?.balance,e?.softAmount])row.insertCell().textContent=amou
 row.insertCell().textContent=!e?'—':e.forcedAt?new Date(e.forcedAt*1000).toLocaleString():'None';
 row.insertCell().textContent=e?fmt(e.claimable)+' tb':'—';
 const actions=row.insertCell();
-if(s.withdrawal_demo_enabled&&e){const submit=(action,extra={})=>run('/api/payers/'+encodeURIComponent(a.id)+'/withdraw',{action,...extra},r=>'Withdrawal transaction · '+r.txHash);
-actions.append(button('Request Soft',()=>{const amount=Number(prompt('Amount in tinybars'));if(Number.isSafeInteger(amount)&&amount>0)submit('soft',{amount})},s.escrow_halted||!e.balance||!!e.softAmount||!!e.forcedAt),
-button('Claim Withdrawal',()=>submit('claim'),!e.claimable),
-button('Request Forced',()=>submit('request_forced'),s.escrow_halted||!e.balance||!!e.forcedAt),
-button('Execute Forced',()=>submit('execute_forced'),!canExecuteForced(s,e)));
+if(s.withdrawal_demo_enabled&&e){const submit=(action,extra={})=>run('/api/payers/'+encodeURIComponent(a.id)+'/withdraw',{action,...extra},r=>'Withdrawal sent: '+r.txHash);
+actions.append(button('Request soft',()=>{const amount=Number(prompt('Amount in tinybars'));if(Number.isSafeInteger(amount)&&amount>0)submit('soft',{amount})},s.escrow_halted||!e.balance||!!e.softAmount||!!e.forcedAt),
+button('Claim withdrawal',()=>submit('claim'),!e.claimable),
+button('Request forced',()=>submit('request_forced'),s.escrow_halted||!e.balance||!!e.forcedAt),
+button('Execute forced',()=>submit('execute_forced'),!canExecuteForced(s,e)));
 }}
 $('payer-balances').replaceChildren(t)}
 function renderHistory(s){const dst=$('history'), epochs=[...s.history].reverse();if(!epochs.length)return;
 const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));
 const names=new Map(s.publishers.map(p=>[p.id,p.name]));dst.replaceChildren();
-for(const e of epochs){const box=el('article'),head=el('div',null,'section-top'), title=el('div',null,'row');title.append(el('h3','Epoch '+e.epoch),el('span','ROOT_COMMITTED','badge positive'));
-head.append(title,button('Claim All (Batch)',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>'Batch paid · '+r.txHashes.length+' transaction(s)'),e.payouts.every(p=>p.status==='PAID')));box.append(head);
-const roots=el('div',null,'roots');for(const [name,value,url] of [['Claim root',e.claimRoot],['Matrix root',e.matrixRoot],['Close tx',e.txHash,e.hashScan]]){const r=el('div',name+' · ');r.append(link(value,url));roots.append(r)}box.append(roots);
-if(e.audit){const a=e.audit,r=el('div','HCS Consensus Log · ');r.append(link('Topic '+a.topic_id,a.hashscan_topic_url),' · ',link('Message #'+a.sequence_number,a.hashscan_message_url),' · ',link('Mirror Node',a.mirror_node_message_url));roots.append(r)}
-if(e.da_hash){const da=el('div','Public DA bundle · ');da.append(link(e.da_hash,'/api/da/'+e.epoch));roots.append(da)}
+for(const e of epochs){const box=el('article'),head=el('div',null,'section-top'), title=el('div',null,'row');title.append(el('h3','Epoch '+e.epoch),el('span','Committed','badge positive'));
+head.append(title,button('Claim all (batch)',()=>run('/api/epochs/'+e.epoch+'/claim-batch',undefined,r=>'Paid all claims in '+r.txHashes.length+' transaction'+(r.txHashes.length===1?'':'s')),e.payouts.every(p=>p.status==='PAID')));box.append(head);
+const roots=el('div',null,'roots');for(const [name,value,url] of [['Claim root',e.claimRoot],['Matrix root',e.matrixRoot],['Close tx',e.txHash,e.hashScan]]){const r=el('div',name+': ');r.append(link(value,url));roots.append(r)}box.append(roots);
+if(e.audit){const a=e.audit,r=el('div','HCS log: ');r.append(link('topic '+a.topic_id,a.hashscan_topic_url),', ',link('message #'+a.sequence_number,a.hashscan_message_url),' (',link('mirror node',a.mirror_node_message_url),')');roots.append(r)}
+if(e.da_hash){const da=el('div','DA bundle: ');da.append(link(e.da_hash,'/api/da/'+e.epoch));roots.append(da)}
 if(e.committee){
 const status=el('div',null,'row'), validators=e.committee.validators||e.committee.signers.map(address=>({address,mode:'local',status:'signed'}));
-for(const v of validators)status.append(el('span',v.mode+' · '+v.status+' · '+v.address,'badge'));
-roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' Validators Co-Signed',e.committee.signers),status)}
+for(const v of validators)status.append(el('span',v.address+' ('+v.mode+', '+v.status+')','badge'));
+roots.append(details(e.committee.signers.length+'/'+e.committee.total_validators+' validators co-signed',e.committee.signers),status)}
 const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction','']);t.className='claim-table';for(const p of e.payouts){const r=b.insertRow(), name=r.insertCell();name.append(el('strong',p.publisherIds.map(id=>names.get(id)||id).join(' / ')),el('small',p.publisher,'mono'));r.insertCell().textContent=units(p.amountTinybars);
 const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
-const status=r.insertCell();status.append(el('strong',p.status,p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>run('/api/epochs/'+e.epoch+'/claim',{publisherId:p.publisherIds[0]},r=>'Claim paid · '+r.txHashes.length+' transaction(s)'),p.status==='PAID'))}
+const status=r.insertCell();status.append(el('strong',label(p.status),p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>claimPublisher(e.epoch,p.publisherIds[0]),p.status==='PAID'))}
 const scroll=el('div',null,'scroll');scroll.append(t);box.append(scroll);dst.append(box)}}
 const milliseconds = ms => ms==null ? 'Not measured' : ms.toFixed(2)+' ms';
 const seconds = ms => ms==null ? 'Not measured' : (ms/1000).toFixed(3)+' s';
 function renderPipeline(s){
-  const r=selectedCrawl||s.recent_crawls[0], epoch=r?.paymentResponse.extra.epoch;
+  const r=selectedCrawl, epoch=r?.paymentResponse.extra.epoch;
   const e=r&&s.history.find(close=>close.epoch===epoch);
   const p=e?.payouts.find(payout=>payout.publisherIds.includes(r.publisherId));
   const paid=p?.status==='PAID';
   const mock=s.settlement_mode==='mock';
   const committee=s.verifier_mode==='committee-2-of-3';
   const stages=[
-    ['1 · x402 Request',r?'RECEIPT ISSUED':'Awaiting a crawl','402 → signed retry',!!r],
-    ['2 · Engine Lane + WAL',r?(r.lane==null?'Receipt recorded':'Lane '+r.lane+' · durable'):'Awaiting admission',r?'Approval incl. WAL: '+milliseconds(r.approval_ms):'Sender-owned lanes',!!r],
-    [committee?'3 · 2-of-3 Validators':'3 · Operator Verifier',e?.committee?e.committee.signers.length+'/'+e.committee.total_validators+' signed':e?(committee?'No committee record':'Operator close'):'Awaiting close','Standalone quorum timing not recorded',!!e?.committee||!!e&&!committee],
-    [mock?'4 · Mock Epoch Close':s.chain_id===296?'4 · Hedera EVM Close':'4 · EVM Close',e?'ROOT COMMITTED':'Awaiting close',e?'Close: '+seconds(e.close_ms)+(e.audit?' · HCS recorded':' · No HCS record'):'HCS evidence when configured',!!e],
-    ['5 · Publisher Merkle Claim',paid?'CLAIMED':e?'Unclaimed':'Awaiting root',paid?'Claim: '+seconds(p.claim_ms):'Publisher pulls payout',paid],
+    ['x402 request',r?'Receipt issued':'Waiting for a crawl','402, then a signed retry',!!r],
+    ['Engine lane + WAL',r?(r.lane==null?'Receipt recorded':'Lane '+r.lane+', in WAL'):'Waiting',r?'Approved in '+milliseconds(r.approval_ms)+' incl. WAL':'Senders routed to shared lanes',!!r],
+    [committee?'2-of-3 validators':'Operator verifier',e?.committee?e.committee.signers.length+'/'+e.committee.total_validators+' signed':e?(committee?'No committee record':'Operator close'):'Waiting for close','Quorum time not recorded',!!e?.committee||!!e&&!committee],
+    [mock?'Mock epoch close':s.chain_id===296?'Hedera EVM close':'EVM close',e?'Root committed':'Waiting for close',e?'Closed in '+seconds(e.close_ms)+(e.audit?', logged to HCS':', not logged to HCS'):'Logged to HCS if configured',!!e],
+    ['Publisher Merkle claim',paid?'Claimed':e?'Unclaimed':'Waiting for root',paid?'Claimed in '+seconds(p.claim_ms):'Publisher pulls the payout',paid],
   ];
   $('pipeline').replaceChildren(...stages.map(([title,status,note,done])=>{
     const step=el('li',null,'stage'+(done?' done':''));
     step.append(el('h3',title),el('span',status,'badge'+(done?' positive':'')),el('small',note));
     return step;
   }));
-  if(!r)return;
   const evidence=$('trace-evidence');
-  const status=paid?'CLAIMED':e?'ROOT COMMITTED':epoch===s.epoch?'WAITING FOR CLOSE':'RECEIPT ISSUED';
-  evidence.replaceChildren(el('p',r.agentId+' → '+r.publisherId+' · '+r.path),
-    el('strong','Epoch '+epoch+' · '+status,'positive'),
-    el('code','Receipt ID: '+r.paymentResponse.commitmentId));
+  if(!r){
+    evidence.textContent=s.recent_crawls.length?'No receipts match this filter.':'No paid receipt to trace yet.';
+    return;
+  }
+  const status=paid?'claimed':e?'root committed':epoch===s.epoch?'waiting for close':'receipt issued';
+  evidence.replaceChildren(el('p',r.agentId+' paid '+r.publisherId+' for '+r.path),
+    el('strong','Epoch '+epoch+', '+status,'positive'),
+    el('code','Receipt '+r.paymentResponse.commitmentId));
   if(e){
     const da=el('div','DA hash: ');da.append(e.da_hash?link(e.da_hash,'/api/da/'+e.epoch):'Not recorded');
     const tx=el('div','Close tx: ');tx.append(link(e.txHash,e.hashScan));
@@ -196,15 +332,24 @@ function renderPipeline(s){
   }
   if(paid){const claim=el('div','Claim tx: ');claim.append(link(p.txHash,p.hashScan));evidence.append(claim)}
 }
+const receiptId=r=>r?.paymentResponse.commitmentId;
+function receiptSelection(crawls,query,selectedId){
+  const q=query.trim().toLowerCase();
+  const rows=q?crawls.filter(r=>[r.agentId,r.publisherId,r.path,receiptId(r)].some(v=>v.toLowerCase().includes(q))):crawls;
+  return {rows,selected:rows.find(r=>receiptId(r)===selectedId)??rows[0]};
+}
 function renderRecent(s){
-  const rows=s.recent_crawls, dst=$('recent');if(!rows.length)return;
+  const dst=$('recent');
+  const {rows,selected}=receiptSelection(s.recent_crawls,$('receipt-query').value,receiptId(selectedCrawl));
+  selectedCrawl=selected;
+  renderPipeline(s);
   const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
+  if(!rows.length)dst.textContent=s.recent_crawls.length?'No receipts match this filter.':'No paid crawls yet.';
   for(const r of rows){
     const row=el('div',null,'log-item trace-row');
-    const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
-    d.dataset.key=r.paymentResponse.commitmentId;d.open=saved.has(d.dataset.key);
-    const active=()=>r.paymentResponse.commitmentId===(selectedCrawl||rows[0]).paymentResponse.commitmentId;
-    const trace=el('button','Trace');trace.type='button';trace.setAttribute('aria-pressed',active());
+    const d=details(r.agentId+' → '+r.publisherId+', '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
+    d.dataset.key=receiptId(r);d.open=saved.has(d.dataset.key);
+    const trace=el('button','Trace');trace.type='button';trace.setAttribute('aria-pressed',r===selectedCrawl);
     const select=()=>{selectedCrawl=r;renderPipeline(s);dst.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===trace))};
     trace.onclick=()=>{select();$('trace-heading').focus()};d.querySelector('summary').addEventListener('click',select);
     row.append(d,trace);dst.append(row);
@@ -220,55 +365,81 @@ function renderAnalytics(s){
   const kind=s.settlement_mode==='mock'?'Mock close':s.chain_id===296?'Hedera close':'Local EVM close';
   const series=[
     ['Approval p50',a.p50_ms],['Approval avg',a.avg_ms],['Approval p95',a.p95_ms],
-    [kind+' · last',m.last_close_ms,true],[kind+' · avg',m.avg_close_ms,true],
+    [kind+', last',m.last_close_ms,true],[kind+', avg',m.avg_close_ms,true],
   ];
   const log=ms=>Math.log10(1+ms), max=Math.max(1,...series.map(([,ms])=>log(ms??0)));
-  $('latency-caption').textContent='Log-scaled bars · '+fmt(a.samples)+' recent approvals (up to 512) · close times are gateway wall-clock'+(m.last_close_ms==null?' · no timed close yet':'');
+  $('latency-caption').textContent='Last '+fmt(a.samples)+' approvals (keeps up to 512). Bars use a log scale and close times are wall-clock.'+(m.last_close_ms==null?' No close timed yet.':'');
   $('latency-chart').replaceChildren(...series.map(([label,ms,isClose])=>measure(label,isClose?seconds(ms):milliseconds(ms),log(ms??0)/max,isClose?'close-fill':'')));
   const total=m.total_paid_crawls, txs=m.total_committed_epochs, settled=s.stats.settledCrawls;
   const realRatio=m.compression_ratio;
-  $('batch-value').textContent=realRatio==null?'Awaiting first close':realRatio.toFixed(1)+'× settled compression';
-  $('batch-counts').textContent=fmt(total)+' paid crawls · '+fmt(txs)+(s.settlement_mode==='mock'?' mock closes':' on-chain close txs')+' · '+fmt(m.total_claims)+' publisher claims';
-  $('batch-note').textContent=realRatio==null?'Compression is measured after a committed epoch.':fmt(settled)+' settled crawls → '+fmt(txs)+' closes · '+(100*(1-txs/settled)).toFixed(1)+'% fewer close transactions than per-crawl settlement (excluding claims and pending crawls).';
+  $('batch-value').textContent=realRatio==null?'No closes yet':realRatio.toFixed(1)+'× compression';
+  $('batch-counts').textContent=fmt(total)+' paid crawls, '+fmt(txs)+(s.settlement_mode==='mock'?' mock closes':' close transactions')+', '+fmt(m.total_claims)+' claims';
+  $('batch-note').textContent=realRatio==null?'Shows up after the first epoch closes.':'Settling '+fmt(settled)+' crawls one at a time would take '+fmt(settled)+' transactions. It took '+fmt(txs)+' ('+(100*(1-txs/settled)).toFixed(1)+'% fewer). Claims and unsettled crawls aren\'t counted.';
   const lanes=s.lane_stats, chart=$('lane-chart'), peak=lanes.reduce((max,l)=>Math.max(max,l.admitted_count),1);
   if(chart.children.length!==lanes.length)chart.replaceChildren(...lanes.map(l=>measure('Lane '+l.lane,'',0)));
   for(const [i,l] of lanes.entries()){
     const row=chart.children[i];
     row.querySelector('.fill').style.width=(100*l.admitted_count/peak)+'%';
-    row.lastChild.textContent=fmt(l.admitted_count)+' admitted · WAL #'+fmt(l.wal_seq);
+    row.lastChild.textContent=fmt(l.admitted_count)+' admitted, WAL #'+fmt(l.wal_seq);
   }
-  renderPipeline(s);
 }
-function render(s){const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
+function render(s){latest=s;const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
 $('control-access').hidden=!s.control_token_required;
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
 $('escrow').replaceChildren(document.createTextNode('Escrow '),link(s.escrow_address,hedera?s.hashscan_base_url+'/contract/'+s.escrow_address:null));
-$('balance').textContent='Unallocated pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
-$('epoch').textContent='Epoch '+s.epoch+' · '+s.phase;
-const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS Consensus Log · ',link(s.hcs_topic_id,s.hashscan_base_url+'/topic/'+s.hcs_topic_id));
-$('verifier').textContent=s.verifier_mode==='committee-2-of-3'?'2-of-3 Validator Committee · '+(s.committee_mode||'local'):'Trusted-Operator MVP';$('verifier').title=s.committee_validators.join(', ');
-const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!engine.hidden){engine.textContent=s.engine_lanes+' sender lanes · durable WAL';engine.title=s.engine_lane_stats.map(l=>'Lane '+l.lane+': '+l.admitted+' admitted (WAL #'+l.wal_sequence+')').join(' · ')}
+$('balance').textContent='Pool: '+(s.escrow_balance_tinybars===null?'unavailable':units(s.escrow_balance_tinybars));
+$('epoch').textContent='Epoch '+s.epoch+' ('+label(s.phase)+')';
+const hcs=$('hcs');hcs.hidden=!s.hcs_topic_id;if(s.hcs_topic_id)hcs.replaceChildren('HCS topic ',link(s.hcs_topic_id,s.hashscan_base_url+'/topic/'+s.hcs_topic_id));
+$('verifier').textContent=s.verifier_mode==='committee-2-of-3'?'2-of-3 committee ('+(s.committee_mode||'local')+')':'Trusted operator';$('verifier').title=s.committee_validators.join(', ');
+const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!engine.hidden){engine.textContent=s.engine_lanes+' lanes with WAL';engine.title=s.engine_lane_stats.map(l=>'Lane '+l.lane+': '+l.admitted+' admitted (WAL #'+l.wal_sequence+')').join(' · ')}
 $('attest-challenge').hidden=s.committee_mode!=='remote';
-$('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'Awaiting local preconfirmations':s.avg_approval_ms.toFixed(2)+' ms avg local preconfirmation (incl. journal sync)';
+$('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'No approvals yet':'Approved in '+s.avg_approval_ms.toFixed(2)+' ms on average, including journal sync';
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
-$('avoided-label').textContent=s.settlement_mode==='mock'?'Simulated tx savings':'On-chain txs avoided';
+$('avoided-label').textContent=s.settlement_mode==='mock'?'Transactions saved (simulated)':'Transactions saved';
 $('avoided').textContent=txs?fmt(crawls-txs):'0';
-$('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+s.settlement_metrics.compression_ratio.toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
-$('pairs').textContent=fmt(s.stats.activePairs);$('accrued').textContent='This epoch: '+units(s.stats.epochAccruedTinybars);
-options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s)}
+$('compression').textContent=txs?fmt(crawls)+' crawls settled in '+txs+' close'+(txs===1?'':'s')+' ('+s.settlement_metrics.compression_ratio.toFixed(1)+'×), not counting claims':crawls?fmt(crawls)+' crawls will settle in 1 close, not counting claims':'Compared with one transaction per crawl';
+$('epoch-crawls').textContent=fmt(s.stats.epochCrawls);$('accrued').textContent=units(s.stats.epochAccruedTinybars)+' accrued this epoch';
+$('committed').textContent=fmt(txs);
+options('agent',s.agents);options('publisher',s.publishers);renderPublishers(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s)}
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error)}
 async function json(url, options){const r=await fetch(url,options), data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data}
 function stateSnapshot(s){return JSON.stringify([s,s.agents.map(a=>a.payerEscrow&&canExecuteForced(s,a.payerEscrow))])}
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await json('/api/state',{cache:'no-store'}), snapshot=stateSnapshot(s);if(snapshot!==lastSnapshot){render(s);lastSnapshot=snapshot}}finally{refreshing=false}}
 function setBusy(value){busy=value;document.querySelectorAll('.action').forEach(b=>b.disabled=value||b.dataset.unavailable==='true')}
 async function run(url,body,done){if(busy)return;const token=$('control-access').hidden?'1':$('control-token').value;if(!token){notice('Enter the demo control token first.',true);return}setBusy(true);notice('Working…');try{const headers={'X-Bajillion-Control':token}, options={method:'POST',headers};if(body!==undefined){headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const r=await json(url,options);notice(done(r));await refresh()}catch(e){notice(e.message,true)}finally{setBusy(false)}}
-$('swarm').onsubmit=e=>{e.preventDefault();run('/api/simulate',{requests:Number($('count').value)},r=>r.paid+' paid crawls · '+r.elapsedMs.toFixed(1)+' ms total')};
+$('swarm').onsubmit=e=>{e.preventDefault();run('/api/simulate',{requests:Number($('count').value)},r=>'Paid for '+r.paid+' crawls in '+r.elapsedMs.toFixed(1)+' ms')};
 $('single').onsubmit=e=>{e.preventDefault();run('/api/crawl',{agentId:$('agent').value,publisherId:$('publisher').value,page:$('page').value},r=>{
-$('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Commonware Receipt::verify ✓':'Receipt unverified';
-$('steps').replaceChildren(details('1 · 402 PAYMENT-REQUIRED',r.paymentRequired),details('2 · PAYMENT-SIGNATURE',r.paymentSignature),details('3 · 200 PAYMENT-RESPONSE · Receipt & acknowledgement',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid crawl accepted · '+r.path})};
-$('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':'Epoch '+r.epoch+' committed · '+r.txHash);
-$('simulate-challenge').onclick=()=>run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Verified simulated omission · no on-chain changes'});
-$('attest-challenge').onsubmit=e=>{e.preventDefault();run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return r.attestation.signers.length+' validator signatures collected · no halt submitted'})};
+$('inspection').hidden=false;$('verified').textContent=r.receiptVerified?'Receipt verified':'Receipt not verified';
+$('steps').replaceChildren(details('402 PAYMENT-REQUIRED',r.paymentRequired),details('PAYMENT-SIGNATURE',r.paymentSignature),details('200 PAYMENT-RESPONSE and receipt',{...r.paymentResponse,decodedReceipt:r.receipt},true));return 'Paid for '+r.path})};
+$('close').onclick=()=>run('/api/epochs/close',undefined,r=>r.status==='SKIPPED_EMPTY'?'No payments to close.':'Closed epoch '+r.epoch+' in '+r.txHash);
+$('simulate-challenge').onclick=()=>run('/api/challenge/simulate',undefined,r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Commonware Matrix::open + Challenge::verify',r,true));return 'Simulated omission verified. Nothing was sent on-chain.'});
+$('attest-challenge').onsubmit=e=>{e.preventDefault();run('/api/challenge/attest',{epoch:Number($('challenge-epoch').value),receipt:$('challenge-receipt').value.trim()},r=>{const report=$('challenge-report');report.hidden=false;report.replaceChildren(details('Omission proof '+r.report.proof_hash,r,true));return 'Collected '+r.attestation.signers.length+' validator signatures. No halt was submitted.'})};
+const tabs={
+  overview:['Overview','Agents pay per page over x402 and payments settle in batches.'],
+  receipts:['Receipts','Trace a recent payment from approval to publisher claim.'],
+  publishers:['Publishers','Track open-epoch earnings and settled payouts.'],
+  payers:['Payers','Inspect payer escrow and withdrawal status.'],
+  epochs:['Epochs','Close a batch and inspect its settlement evidence.'],
+  analytics:['Analytics','Compare approval latency, settlement time, and batch savings.'],
+};
+function tabForHash(hash){const id=hash.slice(1);return Object.hasOwn(tabs,id)?id:'overview'}
+function showTab(){
+  const id=tabForHash(location.hash);
+  document.querySelectorAll('[data-view]').forEach(view=>{view.hidden=view.dataset.view!==id});
+  document.querySelectorAll('nav a[data-tab]').forEach(a=>{
+    if(a.dataset.tab===id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+  });
+  [$('page-title').textContent,$('page-sub').textContent]=tabs[id];
+}
+window.addEventListener('hashchange',showTab);
+showTab();
+$('receipt-query').addEventListener('input',()=>{if(latest)renderRecent(latest)});
+if(!/Mac|iPhone|iPad/.test(navigator.platform))$('receipt-shortcut').textContent='Ctrl+K';
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
+    e.preventDefault();location.hash='receipts';showTab();$('receipt-query').focus();
+  }
+});
 refresh().catch(e=>notice(e.message,true));setInterval(()=>refresh().catch(e=>notice(e.message,true)),4000);
 </script>
 </body>

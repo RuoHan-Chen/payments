@@ -33,3 +33,43 @@ test('idle Anvil enables forced exit and invalidates the render cache at the wal
   now = 159_999;
   assert.equal(canExecuteForced({ ...state, forced_exit_chain_now: 160 }, pending), true);
 });
+
+test('tab hashes select known views without accepting inherited names', () => {
+  const tabForHash = runInNewContext(html.match(/^const tabs=\{[\s\S]*?^function tabForHash[^\n]+/m)[0] + '\ntabForHash');
+  assert.equal(tabForHash('#publishers'), 'publishers');
+  for (const hash of ['', '#missing', '#constructor', '#__proto__']) {
+    assert.equal(tabForHash(hash), 'overview');
+  }
+});
+
+test('filtering receipts retains a visible selection, selects a match, or clears the tracer', () => {
+  const receiptSelection = runInNewContext(
+    html.match(/^const receiptId[\s\S]*?^\}/m)[0] + '\nreceiptSelection',
+  );
+  const first = { agentId: 'agent-1', publisherId: 'city-desk', path: '/crawl/news', paymentResponse: { commitmentId: 'alpha' } };
+  const second = { agentId: 'agent-2', publisherId: 'field-notes', path: '/crawl/field', paymentResponse: { commitmentId: 'beta' } };
+  assert.equal(receiptSelection([first, second], '/crawl/', 'beta').selected, second);
+  assert.equal(receiptSelection([first, second], ' CITY-DESK ', 'beta').selected, first);
+  const empty = receiptSelection([first, second], 'unmatched', 'beta');
+  assert.equal(empty.rows.length, 0);
+  assert.equal(empty.selected, undefined);
+});
+
+test('publisher ledger counts open crawls and aggregates exact settled balances by payout address', () => {
+  const publisherBalances = runInNewContext(
+    html.match(/^function publisherBalances[\s\S]*?^\}/m)[0] + '\npublisherBalances',
+  );
+  const { crawls, balances } = publisherBalances({
+    matrix: [{ publisherId: 'city-desk', count: 3 }, { publisherId: 'city-desk', count: 2 }],
+    history: [
+      { epoch: 3, payouts: [{ publisher: 'address', amountTinybars: '8', status: 'UNCLAIMED' }] },
+      { epoch: 1, payouts: [{ publisher: 'address', amountTinybars: '9007199254740993', status: 'PAID', txHash: 'tx1' }] },
+      { epoch: 2, payouts: [{ publisher: 'address', amountTinybars: '5', status: 'UNCLAIMED' }] },
+    ],
+  });
+  assert.equal(crawls.get('city-desk'), 5);
+  assert.equal(balances.get('address').paid, 9007199254740993n);
+  assert.equal(balances.get('address').unclaimed, 13n);
+  assert.equal(balances.get('address').nextEpoch, 2);
+  assert.equal(balances.get('address').lastPaid.txHash, 'tx1');
+});
