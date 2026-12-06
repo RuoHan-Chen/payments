@@ -16,6 +16,17 @@ Read the diagram by its numbers:
 
 `payments-gateway` handles HTTP and coordinates settlement. The clearing operator uses `payments-engine` to route each payer to one of four sharded lanes by default, each with a write-ahead log (WAL). The validator and Hedera steps happen **once per batch**, not on every crawl.
 
+## Inside Paygent: approve versus clear
+
+![Inside Paygent: approve every payment, clear every batch](paygent-internals.svg)
+
+Paygent does two different jobs, at two different speeds:
+
+- **Approve (every page).** The x402 gateway handles HTTP. The coordinator checks the quote, the open batch, and the crawler's deposit. The engine (`payments-engine`) then verifies the crawler's signature, countersigns with the operator key, and saves the payment to its lane's write-ahead log before the receipt goes back.
+- **Clear (once per batch).** The coordinator freezes the lanes, builds the batch and its Merkle root, publishes the data, collects 2 of 3 validator signatures, and sends one `closeEpoch()` transaction.
+
+"Operator" names the party that runs Paygent and holds the countersigning key, not a separate component. The gateway, coordinator and engine run in one process today.
+
 ## 2. One paid crawl — no on-chain gas
 
 ```mermaid
