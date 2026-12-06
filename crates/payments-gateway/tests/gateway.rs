@@ -97,6 +97,20 @@ fn coordinator(path: &Path, settlement: Arc<dyn SettlementAdapter>) -> Coordinat
     audited_coordinator(path, settlement, Arc::new(NoopAuditSink))
 }
 
+fn copy_gateway_state(from: &Path, to: &Path) {
+    std::fs::copy(from, to).unwrap();
+    copy_lane_wals(from, to);
+}
+
+fn copy_lane_wals(from: &Path, to: &Path) {
+    let dst = to.with_extension("lanes");
+    std::fs::create_dir(&dst).unwrap();
+    for item in std::fs::read_dir(from.with_extension("lanes")).unwrap() {
+        let item = item.unwrap();
+        std::fs::copy(item.path(), dst.join(item.file_name())).unwrap();
+    }
+}
+
 fn audited_coordinator(
     path: &Path,
     settlement: Arc<dyn SettlementAdapter>,
@@ -262,6 +276,7 @@ async fn audited_close_reuses_prepared_transaction_and_persisted_evidence() {
         .collect::<Vec<_>>();
     assert!(durable.last().unwrap().contains("\"event\":\"AUDITED\""));
     std::fs::write(&interrupted, format!("{}\n", durable.join("\n"))).unwrap();
+    copy_lane_wals(&path, &interrupted);
     let mut resumed = audited_coordinator(
         &interrupted,
         Arc::new(MockSettlementAdapter::new(info, 1_000)),
@@ -640,27 +655,256 @@ fn auth_after(
     id: &str,
     latest: Option<(&SenderState, &Map)>,
 ) -> Authorization {
+    signed_auth(accepted, id, "agent", &agent(), latest)
+}
+
+fn signed_auth(
+    accepted: x402::Requirements,
+    id: &str,
+    agent_id: &str,
+    signer: &PrivateKey,
+    latest: Option<(&SenderState, &Map)>,
+) -> Authorization {
     let payee = key(&registry().publishers[&accepted.extra.publisher_id].public_key).unwrap();
     let batch = Map::new([(payee, accepted.amount.parse().unwrap())]).unwrap();
     let request = SignedRequest::states::<Sha256>(
         accepted.extra.epoch,
-        agent().public_key(),
+        signer.public_key(),
         batch,
         latest,
         &Map::empty().root::<Sha256>(),
     )
     .unwrap()
-    .sign(&agent(), &Namespace::new(NAMESPACE));
+    .sign(signer, &Namespace::new(NAMESPACE));
     Authorization {
         x402_version: 2,
         payload: Payload {
             quote_id: accepted.extra.quote_id.clone(),
             idempotency_key: id.into(),
-            agent_id: "agent".into(),
+            agent_id: agent_id.into(),
             request_b64: x402::base64(request.encode()),
         },
         accepted,
     }
+}
+
+#[tokio::test]
+async fn sharded_http_admission_and_close_match_single_lane() {
+    use payments_engine::live::sender_lane;
+    let dir = tempfile::tempdir().unwrap();
+    let address = [19; 20];
+    let other_key = (200..)
+        .map(PrivateKey::from_seed)
+        .find(|key| sender_lane(&key.public_key(), 4) != sender_lane(&agent().public_key(), 4))
+        .unwrap();
+    let mut registry = registry();
+    registry.agents.insert(
+        "other".into(),
+        Agent {
+            name: "Other agent".into(),
+            public_key: key_bytes(&other_key.public_key()),
+            payer_address: address,
+            budget_tinybars: 1000,
+        },
+    );
+    let mut parity = Vec::new();
+    for lanes in [1, 4] {
+        let path = dir.path().join(format!("journal-{lanes}.jsonl"));
+        let settlement = Arc::new(ControlledBalance {
+            mock: MockSettlementAdapter::new(NetworkInfo::new(31337, [1; 20]), 100),
+            payers: [payer_address(), address]
+                .into_iter()
+                .map(|payer| {
+                    (
+                        payer,
+                        PayerEscrow {
+                            balance: 10,
+                            ..PayerEscrow::default()
+                        },
+                    )
+                })
+                .collect(),
+            ..ControlledBalance::new()
+        });
+        let open = || {
+            Coordinator::open_with_engine(
+                &path,
+                registry.clone(),
+                operator(),
+                NAMESPACE,
+                settlement.clone(),
+                Arc::new(NoopAuditSink),
+                lanes,
+                path.with_extension("lanes"),
+            )
+        };
+        let (origin, app) = serve_with_agents(
+            open().unwrap(),
+            BTreeMap::from([
+                ("agent".into(), agent()),
+                ("other".into(), other_key.clone()),
+            ]),
+            None,
+        )
+        .await;
+        let client = Client::new();
+        let quote = |page: &'static str| {
+            let req = client.get(format!("{origin}/crawl/city-desk/{page}"));
+            async move {
+                let response = req.send().await.unwrap();
+                let challenge: Challenge =
+                    x402::decode(response.headers()[x402::REQUIRED].to_str().unwrap()).unwrap();
+                challenge.accepts.into_iter().next().unwrap()
+            }
+        };
+        let (a, b, excess) = tokio::join!(quote("one"), quote("two"), quote("excess"));
+        let a = auth(a, "one");
+        let b = signed_auth(b, "two", "other", &other_key, None);
+        let excess = auth(excess, "excess");
+        let pay = |page, auth| {
+            client
+                .get(format!("{origin}/crawl/city-desk/{page}"))
+                .header(x402::SIGNATURE, x402::encode(auth).unwrap())
+                .send()
+        };
+        let (first, duplicate, second) =
+            tokio::join!(pay("one", &a), pay("one", &a), pay("two", &b),);
+        let first = first.unwrap().error_for_status().unwrap();
+        let duplicate = duplicate.unwrap().error_for_status().unwrap();
+        let second = second.unwrap().error_for_status().unwrap();
+        assert_eq!(
+            pay("mismatch", &a).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            first.headers()[x402::RESPONSE],
+            duplicate.headers()[x402::RESPONSE]
+        );
+        assert_eq!(
+            pay("excess", &excess).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let state: Value = client
+            .get(format!("{origin}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(state["engine_lanes"], lanes);
+        let stats = state["engine_lane_stats"].as_array().unwrap();
+        assert_eq!(
+            stats.iter().filter(|lane| lane["admitted"] != 0).count(),
+            lanes.min(2)
+        );
+        assert_eq!(state["stats"]["accepted"], 2);
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"event\":\"ACCEPTED\""));
+        app.abort();
+        let _ = app.await;
+        let mut restarted = open().unwrap();
+        assert_eq!(
+            restarted
+                .accept("city-desk", "/crawl/city-desk/one", "", a)
+                .unwrap()
+                .payment_response,
+            first.headers()[x402::RESPONSE]
+        );
+        let (manifest, _) = restarted.close_epoch().await.unwrap().unwrap();
+        let receipt = |response: reqwest::Response| {
+            let parsed: PaymentResponse =
+                x402::decode(response.headers()[x402::RESPONSE].to_str().unwrap()).unwrap();
+            parsed.extra.receipt_b64
+        };
+        parity.push((
+            receipt(first),
+            receipt(second),
+            manifest,
+            restarted.da_bundle(1).unwrap().body.close,
+        ));
+        drop(restarted);
+        let lane = sender_lane(&agent().public_key(), lanes);
+        std::fs::File::create(
+            path.with_extension("lanes")
+                .join(format!("lane-{lane}.wal.jsonl")),
+        )
+        .unwrap();
+        assert!(open()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("frozen epoch cutoff"));
+    }
+    assert_eq!(parity[0], parity[1]);
+}
+
+#[tokio::test]
+async fn open_epoch_requires_initialized_lane_wal_storage() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join("journal.jsonl");
+    let lanes = root.path().join("lanes");
+    let open = || {
+        Coordinator::open_with_engine(
+            &journal,
+            registry(),
+            operator(),
+            NAMESPACE,
+            Arc::new(MockSettlementAdapter::new(
+                NetworkInfo::new(31337, [1; 20]),
+                1000,
+            )),
+            Arc::new(NoopAuditSink),
+            4,
+            lanes.clone(),
+        )
+    };
+    let mut c = open().unwrap();
+    c.recover().await.unwrap();
+    let quote = c.quote("city-desk", "/page").unwrap();
+    let payment = auth(quote, "first");
+    let paid = c
+        .accept("city-desk", "/page", "paid", payment.clone())
+        .unwrap();
+    drop(c);
+
+    let journal_contents = std::fs::read_to_string(&journal).unwrap();
+    assert!(journal_contents.contains("\"event\":\"ENGINE_WAL_INITIALIZED\""));
+    assert!(!journal_contents.contains("\"event\":\"FROZEN\""));
+    for path in [
+        lanes.join("layout"),
+        lanes.join("lane-0.wal.jsonl"),
+        lanes.clone(),
+    ] {
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        match open() {
+            Err(Error::Io(err)) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+                assert!(err.to_string().contains(&format!(
+                    "required lane WAL storage is missing: {}",
+                    path.display()
+                )));
+            }
+            _ => panic!(
+                "opened gateway without required WAL path {}",
+                path.display()
+            ),
+        }
+        assert!(!path.exists());
+        std::fs::rename(backup, path).unwrap();
+    }
+
+    let mut restored = open().unwrap();
+    assert_eq!(
+        restored
+            .accept("city-desk", "/page", "", payment)
+            .unwrap()
+            .payment_response,
+        paid.payment_response,
+    );
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), journal_contents);
 }
 
 #[tokio::test]
@@ -1201,7 +1445,7 @@ async fn restarted_operator_closes_like_the_original() {
     original
         .accept("city-desk", "/page", "<p>paid</p>", auth(quote, "a"))
         .unwrap();
-    std::fs::copy(&path, &other).unwrap();
+    copy_gateway_state(&path, &other);
     let expected = original.close_epoch().await.unwrap().unwrap();
     let mut restarted = coordinator(&other, Arc::new(MockSettlementAdapter::new(info, 1_000)));
     restarted.recover().await.unwrap();
@@ -1840,6 +2084,7 @@ async fn anvil_publish_and_claim() {
         .collect();
     assert!(events.last().unwrap().contains("\"event\":\"SUBMITTED\""));
     std::fs::write(&before_commit, format!("{}\n", events.join("\n"))).unwrap();
+    copy_lane_wals(&path, &before_commit);
     let mut restarted = coordinator(&before_commit, settlement.clone());
     restarted.recover().await.unwrap();
     assert_eq!(restarted.epoch(), 2);
@@ -2051,7 +2296,7 @@ async fn anvil_publish_and_claim() {
     );
     assert!(settlement.query_epoch_root(2).await.unwrap().is_none());
     let fork_path = temp.path().join("omitted-crawl.jsonl");
-    std::fs::copy(&path, &fork_path).unwrap();
+    copy_gateway_state(&path, &fork_path);
     let (fork_url, fork_app) = serve(audited_coordinator(
         &fork_path,
         settlement.clone(),
@@ -2200,7 +2445,7 @@ async fn anvil_publish_and_claim() {
         StatusCode::CONFLICT
     );
     let replay_path = temp.path().join("committee-replay.jsonl");
-    std::fs::copy(&path, &replay_path).unwrap();
+    copy_gateway_state(&path, &replay_path);
     let restarted = coordinator(&replay_path, settlement.clone());
     assert_eq!(
         restarted.state()["history"][1]["committee"],
