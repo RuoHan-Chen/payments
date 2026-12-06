@@ -46,8 +46,8 @@
   <text x="84" y="294" class="note">Requests a publisher page</text>
   <text x="382" y="263" class="card-title">x402 edge</text>
   <text x="382" y="294" class="note">402 quote, then signed retry</text>
-  <text x="680" y="263" class="card-title">4 sharded lanes</text>
-  <text x="680" y="294" class="note">Engine with per-lane WAL</text>
+  <text x="680" y="263" class="card-title">Clearing operator</text>
+  <text x="680" y="294" class="note">4 sharded lanes with WAL</text>
   <text x="978" y="263" class="card-title">Receipt + content</text>
   <text x="978" y="294" class="note">Signed receipt, unlocked page</text>
 

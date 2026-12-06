@@ -9,12 +9,12 @@
 ```mermaid
 flowchart LR
     A["AI crawler"] --> B["x402 gateway"]
-    B --> C["4-lane engine + WAL"]
+    B --> C["Clearing operator"]
     C --> D["2-of-3 validators"]
     D --> E["Hedera escrow and publisher claim"]
 ```
 
-`payments-gateway` handles HTTP and coordinates settlement. `payments-engine` routes each payer to one of four default lanes, each with a write-ahead log (WAL). The validator and Hedera steps happen **once per batch**, not on every crawl.
+`payments-gateway` handles HTTP and coordinates settlement. The clearing operator uses `payments-engine` to route each payer to one of four sharded lanes by default, each with a write-ahead log (WAL). The validator and Hedera steps happen **once per batch**, not on every crawl.
 
 ## 2. One paid crawl — no on-chain gas
 
@@ -22,12 +22,12 @@ flowchart LR
 sequenceDiagram
     participant C as AI crawler
     participant G as x402 gateway
-    participant L as Engine lane
+    participant O as Clearing operator
     C->>G: GET /crawl/{publisher}/{page}
     G-->>C: 402 Payment Required + quote
     C->>G: Retry with signed payment map
-    G->>L: Check and append payment to WAL
-    L-->>G: Durable, countersigned receipt
+    G->>O: Check and append payment to lane WAL
+    O-->>G: Durable, countersigned receipt
     G-->>C: 200 OK + content + receipt
 ```
 
