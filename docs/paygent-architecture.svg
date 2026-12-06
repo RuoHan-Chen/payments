@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="653" viewBox="0 150 1600 653" role="img" aria-labelledby="title description">
   <title id="title">Paygent architecture: pay per page off-chain, settle the batch on Hedera</title>
   <desc id="description">An AI crawler deposits HBAR into an escrow contract on Hedera once. For each page it gets an HTTP 402 price quote from the Paygent x402 gateway, retries with a signed payment, and receives the page and a signed receipt without an on-chain transaction. The clearing operator records each payment. Once per batch, three validators re-check the batch and two of them sign, the escrow contract closes the epoch in one transaction, and the publisher claims its payout with a Merkle proof.</desc>
   <defs>
@@ -34,16 +34,12 @@
     </style>
   </defs>
 
-  <rect width="1600" height="900" fill="#FFFFFF"/>
+  <rect y="150" width="1600" height="653" fill="#FFFFFF"/>
 
-  <text x="60" y="50" class="eyebrow">PAYGENT / HOW IT WORKS</text>
-  <text x="60" y="102" class="headline">Pay per page off-chain. Settle the batch on Hedera.</text>
-  <text x="61" y="138" class="intro">Follow the numbers: one deposit, many instant page payments, one settlement transaction, one publisher payout.</text>
 
   <!-- Off-chain zone -->
   <rect x="30" y="165" width="1540" height="272" rx="18" fill="#F5F9FF" stroke="#DBEAFE"/>
   <text x="60" y="198" class="zone zone-blue">OFF-CHAIN · HAPPENS ON EVERY PAGE</text>
-  <text x="1540" y="198" text-anchor="end" class="zone-note">No Hedera transaction and no gas per page</text>
 
   <!-- On-chain zone -->
   <rect x="30" y="585" width="1540" height="203" rx="18" fill="#F1FBF6" stroke="#CDEFDD"/>
@@ -61,7 +57,6 @@
   <!-- Paygent -->
   <rect x="500" y="225" width="600" height="190" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
   <text x="524" y="262" class="actor">Paygent</text>
-  <text x="1076" y="262" text-anchor="end" class="sub">Sits in front of the publisher's site</text>
   <rect x="524" y="282" width="256" height="112" rx="10" fill="#F8FAFC" stroke="#CBD5E1"/>
   <text x="544" y="314" class="part">x402 gateway</text>
   <text x="544" y="341" class="note">Quotes a price with HTTP 402</text>
@@ -98,7 +93,6 @@
   <!-- Paid page fetch -->
   <text x="1200" y="305" text-anchor="middle" class="flow flow-blue">Fetch paid page</text>
   <path d="M1102 320 H1296" class="off"/>
-  <text x="1200" y="345" text-anchor="middle" class="sub">after payment is booked</text>
 
   <!-- Step 4: validators and close -->
   <path d="M800 417 V453" class="off"/>
@@ -123,28 +117,10 @@
   <path d="M180 417 V714 H496" class="on"/>
   <circle cx="212" cy="676" r="11" fill="#059669"/><text x="212" y="680.5" class="num">1</text>
   <text x="232" y="681" class="flow flow-green">Deposit HBAR once</text>
-  <text x="200" y="738" class="sub">Unspent HBAR can be force-withdrawn</text>
 
   <!-- Step 5: claim -->
   <path d="M1102 714 H1420 V419" class="on"/>
   <circle cx="1134" cy="676" r="11" fill="#059669"/><text x="1134" y="680.5" class="num">5</text>
   <text x="1154" y="681" class="flow flow-green"><tspan class="code" style="fill:#047857">claim()</tspan> with Merkle proof</text>
-  <text x="1122" y="738" class="sub">HBAR goes to the publisher's wallet</text>
 
-  <!-- Measured results -->
-    <text x="60" y="846" class="stat">60 → 1</text>
-  <text x="60" y="871" class="stat-label">paid crawls per Hedera transaction</text>
-  <text x="60" y="890" class="sub">Live Hedera Testnet, epoch 1</text>
-
-  <text x="440" y="846" class="stat">7.15 ms</text>
-  <text x="440" y="871" class="stat-label">median payment approval</text>
-  <text x="440" y="890" class="sub">Live gateway, 60 crawls</text>
-
-  <text x="820" y="846" class="stat">5.1 s</text>
-  <text x="820" y="871" class="stat-label">to close the batch on Hedera</text>
-  <text x="820" y="890" class="sub">Live Hedera Testnet, one transaction</text>
-
-  <text x="1200" y="846" class="stat" style="fill:#475569">72,976 /s</text>
-  <text x="1200" y="871" class="stat-label">operator approvals, offline benchmark</text>
-  <text x="1200" y="890" class="sub">In-memory, shared 8-CPU Linux VM, not live traffic</text>
 </svg>
