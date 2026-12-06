@@ -582,6 +582,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
 
     const GZIP_BODY: &str =
         "1f8b0800000000000203d3cf4b2d2fd62fc94f49acb44f4dc92cc9cccfb3cdcf4b050098b1e77a17000000";
+    const TEST_CONTROL: &str = "fixture_token_for_operator_swarm_01";
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mapping = format!("city-desk=http://{}/api/v1", upstream.local_addr().unwrap());
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -640,7 +641,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         NAMESPACE,
     )
     .unwrap()
-    .with_control_token("operator-test-token")
+    .with_control_token(TEST_CONTROL)
     .unwrap()
     .with_upstreams(mapping);
     let gateway = tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() });
@@ -737,7 +738,7 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .unwrap();
     let swarm: Value = client
         .post(format!("{origin}/api/simulate"))
-        .header("X-Bajillion-Control", "operator-test-token")
+        .header("X-Bajillion-Control", TEST_CONTROL)
         .json(&json!({"requests":1}))
         .send()
         .await
