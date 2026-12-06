@@ -15,10 +15,16 @@ button,select,input{font:inherit;padding:8px 10px;border:1px solid #465b77;borde
 .scroll{overflow:auto}table{border-collapse:separate;border-spacing:5px;width:100%;text-align:left;min-width:610px}th,td{padding:8px 9px}th{color:var(--muted);font-weight:600}tbody th{color:var(--text)}td{border-radius:6px;background:#0d1623;font-variant-numeric:tabular-nums}td.hot{background:#164436;color:#d9fff2}tbody th small,td strong,td small{display:block}
 details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:260px;overflow:auto;background:#0a111c;padding:10px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.claim-table{min-width:510px}.claims article+article{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}.roots{display:grid;gap:5px;margin:8px 0 10px}.roots code{color:var(--blue)}.log-item{border-bottom:1px solid var(--border);padding-bottom:7px}.log-item:last-child{border-bottom:0}.status a{color:inherit}
 @media(max-width:850px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}@media(max-width:470px){main{padding:20px 12px}.kpi{padding:11px}.kpi strong{font-size:22px}}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}nav a{padding:6px 11px;border-radius:7px}nav a[aria-current]{background:#173b39;color:var(--cyan)}
+.pipeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none;margin:12px 0;padding:0}.stage{padding:12px;border:1px solid var(--border);border-radius:8px;background:#0e1724;min-width:0}.stage.done{background:#102822;border-color:#28624e}.stage .badge{display:inline-block;font-size:12px;margin:8px 0 4px}.stage small{display:block}.stage h3{min-height:2.9em}.trace-evidence{display:grid;gap:4px;overflow-wrap:anywhere}.trace-evidence p{margin:4px 0}
+.chart{display:grid;gap:8px;margin-top:10px}.measure{display:grid;grid-template-columns:minmax(115px,1fr) minmax(60px,2fr) minmax(75px,auto);align-items:center;gap:10px}.track{height:8px;border-radius:6px;background:#233247;overflow:hidden}.fill{display:block;height:100%;width:0;background:var(--cyan);border-radius:inherit;transition:width .3s ease-out}.fill.close-fill{background:var(--blue)}.measure small:last-child{text-align:right;font-variant-numeric:tabular-nums}.batch-value{font-size:clamp(22px,4vw,34px);font-weight:750;color:var(--cyan);margin:6px 0}.trace-row{display:flex;gap:10px;align-items:baseline;padding:6px 0}.trace-row details{flex:1}.trace-row button{font-size:12px;flex:none}.trace-row button[aria-pressed="true"]{border-color:var(--cyan);color:var(--cyan)}
+@media(max-width:850px){.pipeline{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}.stage h3{min-height:0}}
+@media(prefers-reduced-motion:reduce){.fill{transition:none}}
 </style>
 </head>
 <body>
 <main>
+  <nav aria-label="Primary"><a href="/" aria-current="page">Analytics Dashboard</a><a href="/docs">Developer Docs</a></nav>
   <header>
     <p class="eyebrow">Live settlement demo</p>
     <h1>Bajillion Pay-Per-Crawl Gateway</h1>
@@ -33,7 +39,7 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
   </header>
   <section class="kpis" aria-label="Key metrics">
     <div class="kpi"><p class="label">Paid crawls accepted</p><strong id="accepted">—</strong><small id="latency">Awaiting preconfirmations</small></div>
-    <div class="kpi"><p class="label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Per-page exact vs. Merkle closes, excluding claims</small></div>
+    <div class="kpi"><p class="label" id="avoided-label">On-chain txs avoided</p><strong id="avoided">—</strong><small id="compression">Per-page exact vs. Merkle closes, excluding claims</small></div>
     <div class="kpi"><p class="label">Active agent × publisher pairs</p><strong id="pairs">—</strong><small id="accrued">Current epoch accrued: —</small></div>
     <div class="kpi"><p class="label">Local benchmark reference</p><strong>72,976 <small>/ sec</small></strong><small>Approvals • 58,562 payments/sec through close<br><a href="https://github.com/RuoHan-Chen/payments/blob/main/docs/operator-report.md">payments-bench evidence ↗</a> · not gateway TPS</small></div>
   </section>
@@ -64,8 +70,30 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
       <div id="steps"></div>
     </div>
   </section>
+  <section class="panel" aria-labelledby="trace-heading">
+    <div class="section-top"><h2 id="trace-heading" tabindex="-1">Payment Lifecycle</h2><a href="#recent-heading">Browse recent receipts ↓</a></div>
+    <ol id="pipeline" class="pipeline"></ol>
+    <div id="trace-evidence" class="trace-evidence muted">No paid receipt to trace yet.</div>
+  </section>
+  <div class="split">
+    <section class="panel" aria-labelledby="speed-heading">
+      <h2 id="speed-heading">Approval vs. Settlement</h2>
+      <p id="latency-caption" class="muted"></p>
+      <div id="latency-chart" class="chart"></div>
+    </section>
+    <section class="panel" aria-labelledby="batch-heading">
+      <h2 id="batch-heading">Batch Compression</h2>
+      <div id="batch-value" class="batch-value"></div>
+      <p id="batch-counts"></p>
+      <p id="batch-note" class="muted"></p>
+    </section>
+  </div>
+  <section class="panel" aria-labelledby="lanes-heading">
+    <div class="section-top"><h2 id="lanes-heading">Sender Lanes &amp; WAL Activity</h2><small>Durable admission counts · bar lengths relative to the busiest lane</small></div>
+    <div id="lane-chart" class="chart"></div>
+  </section>
   <section class="panel" aria-labelledby="matrix-heading">
-    <div class="section-top"><h2 id="matrix-heading">Live Crawl Matrix</h2><small>Tinybars and request count per cumulative entry</small></div>
+    <div class="section-top"><h2 id="matrix-heading">Live Crawl Matrix</h2><small>Open-epoch spend · brighter cells indicate higher spend</small></div>
     <div class="scroll" id="matrix"></div>
   </section>
   <section class="panel" aria-labelledby="payer-heading">
@@ -83,16 +111,24 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--blue)}pre{max-height:2
 'use strict';
 const $ = id => document.getElementById(id);
 let busy = false, refreshing = false, lastSnapshot = '';
+let selectedCrawl;
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 const fmt = n => BigInt(n).toLocaleString('en-US');
 function hbar(n){const t=BigInt(n), f=String(t%100000000n).padStart(8,'0').replace(/0+$/,'');return fmt(t/100000000n)+(f?'.'+f:'')}
 let asset='0.0.0';
 function units(n){return asset==='0.0.0'?fmt(n)+' tinybars · '+hbar(n)+' HBAR':fmt(n)+' base units ('+asset+')'}
-function link(text,url){if(!url)return el('code',text);const a=el('a',text);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
+function link(text,url){
+  if(!url)return el('code',text);
+  try {
+    const target=new URL(url,window.location.origin);
+    if(!['https:','http:'].includes(target.protocol))return el('code',text);
+    const a=el('a',text);a.href=target.href;a.target='_blank';a.rel='noopener noreferrer';return a;
+  } catch {return el('code',text)}
+}
 function details(title,data,open=false){const d=el('details');d.open=open;d.append(el('summary',title),el('pre',JSON.stringify(data,null,2)));return d}
 function options(id, entries){const select=$(id), prev=select.value;if(select.options.length)return;for(const entry of entries){const o=el('option',entry.name);o.value=entry.id;select.append(o)}if(prev)select.value=prev}
 function table(headers){const t=el('table'), head=t.createTHead().insertRow();headers.forEach(h=>{const th=el('th',h);th.scope='col';head.append(th)});return [t,t.createTBody()]}
-function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
+function renderMatrix(s){const [t,b]=table(['Agent',...s.publishers.map(p=>p.name)]);for(const [i,p] of s.publishers.entries())t.tHead.rows[0].cells[i+1].append(' ',el('span',p.deliveryMode||'mock','badge'));const pairs=new Map(s.matrix.map(c=>[c.agentId+'/'+c.publisherId,c]));const peak=s.matrix.reduce((max,c)=>Math.max(max,Number(c.amountTinybars)),1);for(const a of s.agents){const row=b.insertRow(),th=el('th',a.name);th.scope='row';th.append(el('small',fmt(a.remainingTinybars)+' available'));row.append(th);for(const p of s.publishers){const c=pairs.get(a.id+'/'+p.id), td=row.insertCell();if(c){td.className='hot';td.style.backgroundColor='hsl(158 56% '+(12+20*Number(c.amountTinybars)/peak)+'%)';td.append(el('strong',units(c.amountTinybars)),el('small',c.count+' '+(c.count===1?'crawl':'crawls')))}else td.textContent='—'}}$('matrix').replaceChildren(t)}
 function button(text,fn,disabled=false){const b=el('button',text,'action');b.type='button';b.dataset.unavailable=disabled?'true':'false';b.disabled=disabled||busy;b.onclick=fn;return b}
 function canExecuteForced(s,e){return s.escrow_halted?!!(e.balance||e.forcedAt):!!e.forcedAt&&(s.forced_exit_chain_now!=null&&s.forced_exit_delay!=null?e.forcedAt+s.forced_exit_delay<=Math.max(s.forced_exit_chain_now,Math.floor(Date.now()/1000)):s.forced_exit_cutoff!=null&&e.forcedAt<=s.forced_exit_cutoff)}
 function renderPayers(s){const [t,b]=table(['Payer','Escrow','Soft request','Forced request','Claimable','Demo controls']);
@@ -126,8 +162,83 @@ const [t,b]=table(['Publisher','Payout','Merkle proof','Status / transaction',''
 const proof=details(p.proof.length+' sibling(s)',p.proof);proof.dataset.key=e.epoch+'/'+p.publisher;proof.open=saved.has(proof.dataset.key);r.insertCell().append(proof);
 const status=r.insertCell();status.append(el('strong',p.status,p.status==='PAID'?'positive':''));if(p.txHash)status.append(link(p.txHash,p.hashScan));r.insertCell().append(button('Claim',()=>run('/api/epochs/'+e.epoch+'/claim',{publisherId:p.publisherIds[0]},r=>'Claim paid · '+r.txHashes.length+' transaction(s)'),p.status==='PAID'))}
 const scroll=el('div',null,'scroll');scroll.append(t);box.append(scroll);dst.append(box)}}
-function renderRecent(rows){const dst=$('recent');if(!rows.length)return;const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
-for(const r of rows){const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{ '402 PAYMENT-REQUIRED':r.paymentRequired,'200 PAYMENT-RESPONSE':r.paymentResponse});d.className='log-item';d.dataset.key=r.paymentResponse.commitmentId;d.open=saved.has(d.dataset.key);dst.append(d)}}
+const milliseconds = ms => ms==null ? 'Not measured' : ms.toFixed(2)+' ms';
+const seconds = ms => ms==null ? 'Not measured' : (ms/1000).toFixed(3)+' s';
+function renderPipeline(s){
+  const r=selectedCrawl||s.recent_crawls[0], epoch=r?.paymentResponse.extra.epoch;
+  const e=r&&s.history.find(close=>close.epoch===epoch);
+  const p=e?.payouts.find(payout=>payout.publisherIds.includes(r.publisherId));
+  const paid=p?.status==='PAID';
+  const mock=s.settlement_mode==='mock';
+  const committee=s.verifier_mode==='committee-2-of-3';
+  const stages=[
+    ['1 · x402 Request',r?'RECEIPT ISSUED':'Awaiting a crawl','402 → signed retry',!!r],
+    ['2 · Engine Lane + WAL',r?(r.lane==null?'Receipt recorded':'Lane '+r.lane+' · durable'):'Awaiting admission',r?'Approval incl. WAL: '+milliseconds(r.approval_ms):'Sender-owned lanes',!!r],
+    [committee?'3 · 2-of-3 Validators':'3 · Operator Verifier',e?.committee?e.committee.signers.length+'/'+e.committee.total_validators+' signed':e?(committee?'No committee record':'Operator close'):'Awaiting close','Standalone quorum timing not recorded',!!e?.committee||!!e&&!committee],
+    [mock?'4 · Mock Epoch Close':s.chain_id===296?'4 · Hedera EVM Close':'4 · EVM Close',e?'ROOT COMMITTED':'Awaiting close',e?'Close: '+seconds(e.close_ms)+(e.audit?' · HCS recorded':' · No HCS record'):'HCS evidence when configured',!!e],
+    ['5 · Publisher Merkle Claim',paid?'CLAIMED':e?'Unclaimed':'Awaiting root',paid?'Claim: '+seconds(p.claim_ms):'Publisher pulls payout',paid],
+  ];
+  $('pipeline').replaceChildren(...stages.map(([title,status,note,done])=>{
+    const step=el('li',null,'stage'+(done?' done':''));
+    step.append(el('h3',title),el('span',status,'badge'+(done?' positive':'')),el('small',note));
+    return step;
+  }));
+  if(!r)return;
+  const evidence=$('trace-evidence');
+  const status=paid?'CLAIMED':e?'ROOT COMMITTED':epoch===s.epoch?'WAITING FOR CLOSE':'RECEIPT ISSUED';
+  evidence.replaceChildren(el('p',r.agentId+' → '+r.publisherId+' · '+r.path),
+    el('strong','Epoch '+epoch+' · '+status,'positive'),
+    el('code','Receipt ID: '+r.paymentResponse.commitmentId));
+  if(e){
+    const da=el('div','DA hash: ');da.append(e.da_hash?link(e.da_hash,'/api/da/'+e.epoch):'Not recorded');
+    const tx=el('div','Close tx: ');tx.append(link(e.txHash,e.hashScan));
+    evidence.append(da,tx);
+  }
+  if(paid){const claim=el('div','Claim tx: ');claim.append(link(p.txHash,p.hashScan));evidence.append(claim)}
+}
+function renderRecent(s){
+  const rows=s.recent_crawls, dst=$('recent');if(!rows.length)return;
+  const saved=new Set([...dst.querySelectorAll('details[open]')].map(d=>d.dataset.key));dst.replaceChildren();
+  for(const r of rows){
+    const row=el('div',null,'log-item trace-row');
+    const d=details(r.agentId+' → '+r.publisherId+' · '+r.path,{'402 PAYMENT-REQUIRED':r.paymentRequired,'PAYMENT-RESPONSE':r.paymentResponse});
+    d.dataset.key=r.paymentResponse.commitmentId;d.open=saved.has(d.dataset.key);
+    const active=()=>r.paymentResponse.commitmentId===(selectedCrawl||rows[0]).paymentResponse.commitmentId;
+    const trace=el('button','Trace');trace.type='button';trace.setAttribute('aria-pressed',active());
+    const select=()=>{selectedCrawl=r;renderPipeline(s);dst.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===trace))};
+    trace.onclick=()=>{select();$('trace-heading').focus()};d.querySelector('summary').addEventListener('click',select);
+    row.append(d,trace);dst.append(row);
+  }
+}
+function measure(label,value,fraction,cls){
+  const row=el('div',null,'measure'),track=el('div',null,'track'),fill=el('span',null,'fill'+(cls?' '+cls:''));
+  track.setAttribute('aria-hidden','true');fill.style.width=(100*fraction)+'%';track.append(fill);
+  row.append(el('small',label),track,el('small',value));return row;
+}
+function renderAnalytics(s){
+  const a=s.approval_latency,m=s.settlement_metrics;
+  const kind=s.settlement_mode==='mock'?'Mock close':s.chain_id===296?'Hedera close':'Local EVM close';
+  const series=[
+    ['Approval p50',a.p50_ms],['Approval avg',a.avg_ms],['Approval p95',a.p95_ms],
+    [kind+' · last',m.last_close_ms,true],[kind+' · avg',m.avg_close_ms,true],
+  ];
+  const log=ms=>Math.log10(1+ms), max=Math.max(1,...series.map(([,ms])=>log(ms??0)));
+  $('latency-caption').textContent='Log-scaled bars · '+fmt(a.samples)+' recent approvals (up to 512) · close times are gateway wall-clock'+(m.last_close_ms==null?' · no timed close yet':'');
+  $('latency-chart').replaceChildren(...series.map(([label,ms,isClose])=>measure(label,isClose?seconds(ms):milliseconds(ms),log(ms??0)/max,isClose?'close-fill':'')));
+  const total=m.total_paid_crawls, txs=m.total_committed_epochs, settled=s.stats.settledCrawls;
+  const realRatio=m.compression_ratio;
+  $('batch-value').textContent=realRatio==null?'Awaiting first close':realRatio.toFixed(1)+'× settled compression';
+  $('batch-counts').textContent=fmt(total)+' paid crawls · '+fmt(txs)+(s.settlement_mode==='mock'?' mock closes':' on-chain close txs')+' · '+fmt(m.total_claims)+' publisher claims';
+  $('batch-note').textContent=realRatio==null?'Compression is measured after a committed epoch.':fmt(settled)+' settled crawls → '+fmt(txs)+' closes · '+(100*(1-txs/settled)).toFixed(1)+'% fewer close transactions than per-crawl settlement (excluding claims and pending crawls).';
+  const lanes=s.lane_stats, chart=$('lane-chart'), peak=lanes.reduce((max,l)=>Math.max(max,l.admitted_count),1);
+  if(chart.children.length!==lanes.length)chart.replaceChildren(...lanes.map(l=>measure('Lane '+l.lane,'',0)));
+  for(const [i,l] of lanes.entries()){
+    const row=chart.children[i];
+    row.querySelector('.fill').style.width=(100*l.admitted_count/peak)+'%';
+    row.lastChild.textContent=fmt(l.admitted_count)+' admitted · WAL #'+fmt(l.wal_seq);
+  }
+  renderPipeline(s);
+}
 function render(s){const hedera=s.chain_id===296;asset=s.asset||'0.0.0';
 $('control-access').hidden=!s.control_token_required;
 $('network').textContent=hedera?'Hedera Testnet (296)':s.settlement_mode==='mock'?'Local mock settlement':'Local EVM (Anvil)';
@@ -140,10 +251,11 @@ const engine=$('engine');engine.hidden=s.engine_mode!=='sharded-lanes-wal';if(!e
 $('attest-challenge').hidden=s.committee_mode!=='remote';
 $('accepted').textContent=fmt(s.stats.accepted);$('latency').textContent=s.avg_approval_ms==null?'Awaiting local preconfirmations':s.avg_approval_ms.toFixed(2)+' ms avg local preconfirmation (incl. journal sync)';
 const txs=s.stats.closedEpochs, crawls=txs?s.stats.settledCrawls:s.stats.epochCrawls;
+$('avoided-label').textContent=s.settlement_mode==='mock'?'Simulated tx savings':'On-chain txs avoided';
 $('avoided').textContent=txs?fmt(crawls-txs):'0';
-$('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+(crawls/txs).toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
+$('compression').textContent=txs?fmt(crawls)+' per-page exact → '+txs+' Merkle close tx'+(txs===1?'':'s')+' · '+s.settlement_metrics.compression_ratio.toFixed(1)+'× (claims excluded)':crawls?fmt(crawls)+' per-page exact → 1 planned close · '+crawls+'× (claims excluded)':'Per-page exact vs. Merkle closes (claims excluded)';
 $('pairs').textContent=fmt(s.stats.activePairs);$('accrued').textContent='This epoch: '+units(s.stats.epochAccruedTinybars);
-options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderPayers(s);renderHistory(s);renderRecent(s.recent_crawls)}
+options('agent',s.agents);options('publisher',s.publishers);renderMatrix(s);renderPayers(s);renderHistory(s);renderRecent(s);renderAnalytics(s)}
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error)}
 async function json(url, options){const r=await fetch(url,options), data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data}
 function stateSnapshot(s){return JSON.stringify([s,s.agents.map(a=>a.payerEscrow&&canExecuteForced(s,a.payerEscrow))])}

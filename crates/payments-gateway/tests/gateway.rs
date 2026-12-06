@@ -1067,6 +1067,36 @@ async fn retried_requests_once() {
 }
 
 #[tokio::test]
+async fn docs_serves_public_x402_quickstart() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let response = Client::new()
+        .get(format!("{origin}/docs"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    let docs = response.text().await.unwrap();
+    for content in [
+        "PAYMENT-REQUIRED",
+        "PAYMENT-SIGNATURE",
+        "createBajillionClient",
+        "fetchAndVerifyDaBundle(gatewayUrl, receipt.extra.epoch)",
+    ] {
+        assert!(docs.contains(content), "missing {content}");
+    }
+    app.abort();
+}
+
+#[tokio::test]
 async fn interactive_crawl_exposes_verified_inspection_and_state() {
     let root = tempfile::tempdir().unwrap();
     let mock = Arc::new(MockSettlementAdapter::new(
@@ -1118,6 +1148,122 @@ async fn interactive_crawl_exposes_verified_inspection_and_state() {
     assert!(state["avg_approval_ms"]
         .as_f64()
         .is_some_and(|ms| ms >= 0.0));
+    let approval = &state["approval_latency"];
+    assert_eq!(approval["samples"], 1);
+    assert_eq!(approval["p50_ms"], approval["avg_ms"]);
+    assert_eq!(approval["p95_ms"], state["recent_crawls"][0]["approval_ms"]);
+    let lanes = state["lane_stats"].as_array().unwrap();
+    assert_eq!(lanes.len() as u64, state["engine_lanes"].as_u64().unwrap());
+    let lane = state["recent_crawls"][0]["lane"].as_u64().unwrap() as usize;
+    assert_eq!(
+        lanes[lane],
+        json!({"lane":lane,"admitted_count":1,"wal_seq":1})
+    );
+    assert!(state["settlement_metrics"]["last_close_ms"].is_null());
+    assert!(state["settlement_metrics"]["compression_ratio"].is_null());
+
+    for action in ["close", "1/claim-batch"] {
+        client
+            .post(format!("{origin}/api/epochs/{action}"))
+            .header("X-Bajillion-Control", "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let state: Value = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let settlement = &state["settlement_metrics"];
+    assert_eq!(settlement["total_paid_crawls"], 1);
+    assert_eq!(settlement["total_committed_epochs"], 1);
+    assert_eq!(settlement["total_claims"], 1);
+    assert_eq!(settlement["compression_ratio"].as_f64(), Some(1.0));
+    assert!(settlement["last_close_ms"].as_f64().is_some());
+    assert!(settlement["last_claim_ms"].as_f64().is_some());
+    assert_eq!(settlement["last_close_ms"], state["history"][0]["close_ms"]);
+    assert_eq!(
+        settlement["last_claim_ms"],
+        state["history"][0]["payouts"][0]["claim_ms"]
+    );
+    app.abort();
+}
+
+#[tokio::test]
+async fn compression_ratio_counts_only_committed_crawls() {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockSettlementAdapter::new(
+        NetworkInfo::new(31337, [1; 20]),
+        1_000,
+    ));
+    let (origin, app) = serve(coordinator(&root.path().join("journal.jsonl"), mock)).await;
+    let client = Client::new();
+    let crawl = async |page: &str| {
+        client
+            .post(format!("{origin}/api/crawl"))
+            .header("X-Bajillion-Control", "1")
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":page}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let close = || async {
+        client
+            .post(format!("{origin}/api/epochs/close"))
+            .header("X-Bajillion-Control", "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let state = || async {
+        client
+            .get(format!("{origin}/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    crawl("first-epoch").await;
+    close().await;
+    assert_eq!(
+        state().await["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.0)
+    );
+
+    crawl("second-epoch-first").await;
+    crawl("second-epoch-second").await;
+    let open = state().await;
+    assert_eq!(open["epoch"], 2);
+    assert_eq!(open["settlement_metrics"]["total_paid_crawls"], 3);
+    assert_eq!(open["settlement_metrics"]["total_committed_epochs"], 1);
+    assert_eq!(
+        open["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.0)
+    );
+
+    close().await;
+    let committed = state().await;
+    assert_eq!(committed["settlement_metrics"]["total_committed_epochs"], 2);
+    assert_eq!(
+        committed["settlement_metrics"]["compression_ratio"].as_f64(),
+        Some(1.5)
+    );
     app.abort();
 }
 

@@ -228,6 +228,7 @@ pub fn router(app: App) -> Router {
             require_control_header,
         ))
         .route("/", get(index))
+        .route("/docs", get(docs))
         .route("/crawl/{publisher}/{*page}", get(crawl))
         .route("/api/state", get(state))
         .route("/healthz", get(healthz))
@@ -326,6 +327,10 @@ impl IntoResponse for Error {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../static/index.html"))
+}
+
+async fn docs() -> Html<&'static str> {
+    Html(include_str!("../static/docs.html"))
 }
 
 async fn crawl(

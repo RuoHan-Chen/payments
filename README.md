@@ -2,6 +2,8 @@
 
 **Hackathon demo · `hedera-gateway` branch.** An AI crawler requests a paid page, receives an HTTP 402 challenge, and retries with a signed Bajillion payment. The gateway verifies it, journals the acceptance, and returns the page with a Commonware receipt and operator acknowledgement. One Merkle close settles a batch of paid crawls; publishers pull their payouts separately.
 
+Open **`/`** for the live analytics dashboard and **`/docs`** for the x402 developer quickstart, local SDK install, and evidence endpoints. Trace any recent receipt through its lane, epoch close, and publisher claim. The latency chart uses measured gateway wall-clock timings, not benchmark results or standalone chain finality. Timing samples reset on restart; journal-backed counts and durable WAL sequences recover. Batch savings compare settled crawls with committed closes, excluding pending crawls and publisher claim transactions.
+
 | Baseline vs. new work | What it includes |
 | --- | --- |
 | **Before the hackathon — `ab721604`** | Six-crate Rust benchmark workspace and local Commonware clearing experiments. The [operator report](docs/operator-report.md) measured **72,976 approvals/s** and **58,562 payments/s through final close** at 4 lanes / 2 validators. These are local benchmark numbers, not gateway, HTTP, or Hedera throughput. |

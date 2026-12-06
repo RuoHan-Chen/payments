@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Developer Quickstart · Bajillion</title>
+<style>
+:root{color-scheme:dark;--text:#edf4ff;--muted:#a6b6ca;--accent:#67e8c2;--border:#2a3a50}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 0,#152841,transparent 55%),#0a111b;color:var(--text);font:15px/1.6 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:28px clamp(16px,4vw,36px) 64px}nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:30px}nav a{padding:6px 11px;border-radius:7px}nav a[aria-current]{background:#173b39;color:var(--accent)}a{color:#a9ccff;overflow-wrap:anywhere}a:focus-visible,button:focus-visible{outline:2px solid #a9ccff;outline-offset:3px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,6vw,58px);line-height:1.05;letter-spacing:-.05em}h2{font-size:21px}h3{font-size:15px}.eyebrow{font-weight:750;font-size:12px;letter-spacing:.13em;text-transform:uppercase;color:var(--accent)}.muted{color:var(--muted)}header p+p,h1+p{margin-top:10px}
+section{background:#101a29;border:1px solid var(--border);border-radius:14px;padding:18px;margin-top:16px}section p,section dl{margin:8px 0}.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;list-style:none;padding:0}.flow li{background:#122337;border:1px solid var(--border);border-radius:8px;padding:10px;overflow-wrap:anywhere}.flow strong{display:block;color:var(--accent)}
+.code-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px}pre{margin:6px 0 12px;padding:12px;background:#090f18;border-radius:7px;overflow:auto;font-size:13px}button{background:#142538;color:var(--text);font:inherit;padding:4px 10px;border:1px solid var(--border);border-radius:6px;cursor:pointer}dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:6px 12px}dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:680px){.flow{grid-template-columns:repeat(2,minmax(0,1fr))}dl{grid-template-columns:1fr}dd{margin-bottom:7px}}
+</style>
+</head>
+<body>
+<main>
+  <nav aria-label="Primary"><a href="/">Analytics Dashboard</a><a href="/docs" aria-current="page">Developer Docs</a></nav>
+  <header>
+    <p class="eyebrow">Bajillion gateway · x402 v2</p>
+    <h1>Developer quickstart</h1>
+    <p class="muted">Request a publisher page, authorize a micropayment, and inspect the receipt and settlement evidence.</p>
+  </header>
+  <section aria-labelledby="network-heading">
+    <h2 id="network-heading">This gateway</h2>
+    <dl><dt>Origin</dt><dd id="origin">—</dd><dt>Chain ID</dt><dd id="chain">—</dd><dt>Escrow</dt><dd id="escrow">—</dd><dt>Asset</dt><dd id="asset">—</dd><dt>Engine lanes</dt><dd id="lanes">—</dd><dt>HCS topic</dt><dd id="hcs">—</dd></dl>
+    <p id="network-status" class="muted" role="status">Loading gateway state…</p>
+  </section>
+  <section aria-labelledby="flow-heading">
+    <h2 id="flow-heading">01 · x402 v2 wire flow</h2>
+    <ol class="flow">
+      <li><strong>1 · GET</strong><code>/crawl/city-desk/breaking-news</code></li>
+      <li><strong>2 · 402</strong><code>PAYMENT-REQUIRED</code></li>
+      <li><strong>3 · Signed retry</strong><code>PAYMENT-SIGNATURE</code></li>
+      <li><strong>4 · 200 OK</strong><code>PAYMENT-RESPONSE</code></li>
+    </ol>
+    <p class="muted">The SDK decodes the base64 JSON headers and retries with a Commonware authorization. The receipt records approval, not on-chain settlement. A paid request can carry a receipt even if the upstream publisher returns an error.</p>
+    <div class="code-head"><h3>Inspect the 402 without paying</h3><button type="button" data-copy="curl">Copy</button></div>
+    <pre id="curl">curl -i /crawl/city-desk/breaking-news</pre>
+  </section>
+  <section aria-labelledby="sdk-heading">
+    <h2 id="sdk-heading">02 · SDK quickstart</h2>
+    <p class="muted">With Node.js 22+ and a checkout of the payments repo, install the SDK from the repo root. For a paid crawl, supply a funded, registered agent and your own Commonware request signer and payer-state manager.</p>
+    <div class="code-head"><h3>Install locally</h3><button type="button" data-copy="install">Copy</button></div>
+    <pre id="install">npm install ./sdk/x402-hedera-bajillion</pre>
+    <div class="code-head"><h3>Pay for a page, then verify a close bundle</h3><button type="button" data-copy="sdk">Copy</button></div>
+    <pre id="sdk"></pre>
+    <p class="muted">Keep payer state in sync with acknowledged receipts. Parsing a receipt does not verify its Commonware signature. Bundle verification checks the canonical body hash and requested epoch, not that the hash was independently anchored to HCS.</p>
+  </section>
+  <section aria-labelledby="evidence-heading">
+    <h2 id="evidence-heading">03 · Verification and evidence</h2>
+    <dl>
+      <dt><a href="/api/state"><code>GET /api/state</code></a></dt><dd>Live gateway analytics, receipt feed, roots and claims.</dd>
+      <dt><a href="/healthz"><code>GET /healthz</code></a></dt><dd>Gateway health; remote committee health when configured.</dd>
+      <dt><code>GET /api/da/{epoch}</code></dt><dd>Close bundle by epoch number.</dd>
+      <dt><code>GET /api/da/by-hash/{hash}</code></dt><dd>Close bundle by DA hash.</dd>
+    </dl>
+    <div class="code-head"><h3>Fetch close evidence</h3><button type="button" data-copy="evidence">Copy</button></div>
+    <pre id="evidence"></pre>
+    <p id="copy-status" class="muted" role="status"></p>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const origin = window.location.origin;
+$('origin').textContent = origin;
+$('curl').textContent = 'curl -i ' + origin + '/crawl/city-desk/breaking-news';
+function evidenceSnippet(epoch) {
+  $('evidence').textContent = 'curl -fsS ' + origin + '/api/da/' + epoch;
+}
+evidenceSnippet(1);
+  $('sdk').textContent = `import { createBajillionClient, fetchAndVerifyDaBundle } from '@x402/hedera-bajillion';
+import { signCommonwareRequest } from './my-commonware-signer.mjs';
+
+const gatewayUrl = ${JSON.stringify(origin)};
+const client = createBajillionClient({
+  gatewayUrl,
+  agentId: 'my-registered-agent',
+  async signPayment({ agentId, accepted }) {
+    return { requestB64: await signCommonwareRequest(agentId, accepted) };
+  },
+});
+const { body, receipt } = await client.fetchWithPayment('/crawl/city-desk/breaking-news');
+console.log(new TextDecoder().decode(body), receipt?.commitmentId);
+
+if (!receipt) throw new Error('Paid response is missing its receipt');
+
+async function verifyReceiptEpoch() {
+  const bundle = await fetchAndVerifyDaBundle(gatewayUrl, receipt.extra.epoch);
+  console.log(bundle.da_hash);
+}
+// Call verifyReceiptEpoch() after the receipt's epoch is committed in /api/state.`;
+function hashscan(id, value, path, valid) {
+  $(id).textContent = value || 'Not configured';
+  if (!valid) return;
+  const a = document.createElement('a');
+  a.textContent = value + ' ↗';
+  a.href = 'https://hashscan.io/testnet/' + path + '/' + encodeURIComponent(value);
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  $(id).replaceChildren(a);
+}
+async function load() {
+  try {
+    const response = await fetch('/api/state', {cache:'no-store'});
+    if (!response.ok) throw Error('State request failed');
+    const s = await response.json();
+    $('chain').textContent = s.chain_id;
+    $('asset').textContent = s.asset === '0.0.0' ? 'HBAR (0.0.0)' : s.asset;
+    $('lanes').textContent = s.engine_lanes;
+    hashscan('escrow', s.escrow_address, 'contract', s.chain_id === 296 && /^0x[\da-f]{40}$/i.test(s.escrow_address));
+    hashscan('hcs', s.hcs_topic_id, 'topic', s.chain_id === 296 && /^\d+\.\d+\.\d+$/.test(s.hcs_topic_id));
+    const epoch = s.history.at(-1)?.epoch;
+    if (Number.isSafeInteger(epoch) && epoch > 0) evidenceSnippet(epoch);
+    $('network-status').textContent = epoch ? 'The evidence curl example uses the latest committed epoch.' : 'No committed epoch yet. The evidence curl example uses epoch 1.';
+  } catch {
+    $('network-status').textContent = 'Live state is unavailable; the origin-based examples are still ready to copy.';
+  }
+}
+document.querySelectorAll('[data-copy]').forEach(button => {
+  button.addEventListener('click', async () => {
+    const block = $(button.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(block.textContent);
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 1200);
+      $('copy-status').textContent = 'Copied to clipboard.';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      $('copy-status').textContent = 'Snippet selected. Press Ctrl+C or ⌘C to copy.';
+    }
+  });
+});
+void load();
+</script>
+</body>
+</html>
