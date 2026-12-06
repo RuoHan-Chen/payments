@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "@hashgraph/sdk": "2.81.0"
+  }
+}
