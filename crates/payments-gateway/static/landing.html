@@ -289,10 +289,11 @@ $('crawl').addEventListener('submit',async e=>{
       body:JSON.stringify({agentId,publisherId,page:'today'})});
     const id=r.paymentResponse.commitmentId;
     $('receipt').textContent=id;
-    $('article-preview').textContent=r.articlePreview||'Page unlocked; no text preview is available for this origin.';
+    const delivered=r.publisherStatus>=200&&r.publisherStatus<300;
+    $('article-preview').textContent=delivered?(r.articlePreview||'Page unlocked; no text preview is available for this origin.'):'The publisher returned HTTP '+r.publisherStatus+' after accepting payment.';
     $('approval').textContent=Number.isFinite(r.approvalMs)?'Approved in '+r.approvalMs.toFixed(2)+' ms.':'Approval timing is unavailable.';
     $('trace').href='/dashboard?receipt='+encodeURIComponent(id)+'#receipts';
-    $('crawl-status').textContent='Paid crawl approved.';
+    $('crawl-status').textContent=delivered?'Paid crawl approved.':'Payment approved; publisher page unavailable.';
     $('result').hidden=false;
     if(!reducedMotion.matches){
       await new Promise(resolve=>setTimeout(resolve,Math.max(0,320-(performance.now()-started))));

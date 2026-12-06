@@ -611,7 +611,12 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
                 } else {
                     uri.to_string().into_bytes()
                 };
-                (StatusCode::CREATED, response_headers, body)
+                let status = match uri.path() {
+                    "/api/v1/missing" => StatusCode::NOT_FOUND,
+                    "/api/v1/unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::CREATED,
+                };
+                (status, response_headers, body)
             }
         };
         axum::serve(upstream, Router::new().route("/{*page}", get(handler)))
@@ -694,6 +699,25 @@ async fn paid_proxy_binds_query_and_preserves_status_and_receipt() {
         .unwrap();
     assert_eq!(trace["receiptVerified"], true);
     assert_eq!(trace["receipt"]["cumulativeAmount"], "20");
+    assert_eq!(trace["publisherStatus"], 201);
+    for (page, status, cumulative) in [("missing", 404, "30"), ("unavailable", 503, "40")] {
+        let trace: Value = client
+            .post(format!("{origin}/api/crawl"))
+            .json(&json!({"agentId":"agent","publisherId":"city-desk","page":page}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(trace["publisherStatus"], status);
+        assert_eq!(trace["receiptVerified"], true);
+        assert_eq!(trace["paymentResponse"]["success"], true);
+        assert_eq!(trace["receipt"]["cumulativeAmount"], cumulative);
+        assert!(trace["articlePreview"].is_null());
+    }
     let slow_crawl = tokio::spawn({
         let client = client.clone();
         let origin = origin.clone();

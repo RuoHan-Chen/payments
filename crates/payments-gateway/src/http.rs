@@ -856,7 +856,8 @@ async fn paid_fetch(
             .await
             .map_err(|_| Error::Conflict("paid crawl request failed after retry"))?,
     };
-    if !response.status().is_success() {
+    let publisher_status = response.status();
+    if !publisher_status.is_success() && !response.headers().contains_key(x402::RESPONSE) {
         return Err(Error::Conflict("paid crawl was not accepted"));
     }
     let result: PaymentResponse = response_header(&response, x402::RESPONSE)?;
@@ -886,7 +887,9 @@ async fn paid_fetch(
         .upstreams
         .as_ref()
         .is_some_and(|u| u.contains(publisher));
-    let article_preview = if !proxy {
+    let article_preview = if !publisher_status.is_success() {
+        None
+    } else if !proxy {
         let (title, copy) = sample_article(publisher);
         Some(format!("{title}\n{copy}"))
     } else if plain_text {
@@ -902,7 +905,7 @@ async fn paid_fetch(
     Ok(
         json!({"agentId":agent,"publisherId":publisher,"path":format!("/crawl/{publisher}/{page}"),
         "paymentRequired":quote,"paymentSignature":auth,"paymentResponse":result,"receiptVerified":true,
-        "approvalMs":approval_ms,"articlePreview":article_preview,
+        "approvalMs":approval_ms,"articlePreview":article_preview,"publisherStatus":publisher_status.as_u16(),
         "receipt":{"epoch":receipt.state.epoch,"cumulativeAmount":receipt.amount.to_string(),
             "payer":x402::base64(receipt.state.account.encode()),"receiver":x402::base64(receipt.receiver.encode()),
             "paymentsRoot":display_hex(receipt.state.payments.as_ref()),"position":receipt.position}}),
